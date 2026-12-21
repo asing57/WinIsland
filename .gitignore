@@ -1,0 +1,10 @@
+# Compiled binary (build locally with build.bat or attach via GitHub Releases)
+DynamicIsland.exe
+*.pdb
+*.log
+
+# Windows / Editor clutter
+Thumbs.db
+Desktop.ini
+.vs/
+.vscode/
