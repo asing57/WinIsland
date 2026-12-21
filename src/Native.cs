@@ -68,6 +68,16 @@ namespace WinIsland
         [DllImport("user32.dll")] public static extern IntPtr GetDesktopWindow();
 
         [DllImport("kernel32.dll")] public static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX ms);
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SYSTEM_POWER_STATUS { public byte ACLineStatus, BatteryFlag, BatteryLifePercent, SystemStatusFlag; public int BatteryLifeTime, BatteryFullLifeTime; }
+        [DllImport("kernel32.dll")] public static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS status);
+
+        // Registry change notification (read-only watching; used to react instantly to camera/mic use)
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] public static extern int RegOpenKeyEx(IntPtr hKey, string subKey, int options, int samDesired, out IntPtr result);
+        [DllImport("advapi32.dll")] public static extern int RegNotifyChangeKeyValue(IntPtr hKey, bool watchSubtree, int notifyFilter, IntPtr hEvent, bool asynchronous);
+        [DllImport("advapi32.dll")] public static extern int RegCloseKey(IntPtr hKey);
+        public static readonly IntPtr HKEY_CURRENT_USER = new IntPtr(unchecked((int)0x80000001));
+        public const int KEY_NOTIFY = 0x0010, KEY_READ = 0x20019, REG_NOTIFY_CHANGE_NAME = 0x1, REG_NOTIFY_CHANGE_LAST_SET = 0x4;
         [DllImport("kernel32.dll")] public static extern bool GetSystemTimes(out FILETIME idle, out FILETIME kernel, out FILETIME user);
 
         // DPI
@@ -170,14 +180,15 @@ namespace WinIsland
             bmp = new Bitmap(capW, capH, capW * 4, PixelFormat.Format32bppPArgb, bits);
         }
 
-        public void Present(IntPtr hwnd, int x, int y, int w, int h, byte opacity, Action<Graphics> draw)
+        /// <param name="clear">false when the drawing overwrites every pixel itself (cached frame copy).</param>
+        public void Present(IntPtr hwnd, int x, int y, int w, int h, byte opacity, bool clear, Action<Graphics> draw)
         {
             if (w <= 0 || h <= 0) return;
             Ensure(w, h);
             using (Graphics g = Graphics.FromImage(bmp))
             {
-                g.Clear(Color.Transparent);
                 g.SetClip(new Rectangle(0, 0, w, h));
+                if (clear) g.Clear(Color.Transparent);
                 draw(g);
             }
             Native.GdiFlush();

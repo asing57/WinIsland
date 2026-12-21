@@ -50,6 +50,10 @@ namespace WinIsland
 
         public void PollNow() { wake.Set(); }
 
+        volatile bool paused;
+        /// <summary>When true (island hidden, full-screen app, PC locked) the thread does no work at all.</summary>
+        public bool Paused { set { paused = value; if (!value) wake.Set(); } }
+
         void Loop()
         {
             MediaSessionBridge bridge = null;
@@ -57,10 +61,22 @@ namespace WinIsland
             catch (Exception ex) { Log.Error("Media session unavailable, using window titles", ex); }
             systemMedia = bridge != null;
 
+            PrivacyWatcher watcher = new PrivacyWatcher();
+            bool watching = watcher.Start();
+            DateTime lastPrivacyScan = DateTime.MinValue, lastTitleScan = DateTime.MinValue;
+            WaitHandle[] waits = watching ? new WaitHandle[] { wake, watcher.Changed } : new WaitHandle[] { wake };
+
             while (!stopping)
             {
+                int interval = 1000;
                 try
                 {
+                    if (paused)
+                    {
+                        wake.WaitOne(2000);
+                        continue;
+                    }
+
                     int cmd;
                     lock (cmdGate) { cmd = pendingCmd; pendingCmd = -1; }
                     if (cmd >= 0 && bridge != null)
@@ -68,22 +84,53 @@ namespace WinIsland
                         bool ok = false;
                         try { ok = bridge.Command(cmd); } catch (Exception ex) { Log.Error("Media command", ex); }
                         if (!ok) SendMediaKey(cmd);   // e.g. the app ignores session commands
-                        Thread.Sleep(250);   // give the app a moment to update its state
+                        Thread.Sleep(250);            // give the app a moment to update its state
                     }
+
+                    DateTime now = DateTime.UtcNow;
                     MediaSnapshot next = null;
                     if (bridge != null)
                     {
                         try { next = bridge.Poll(); }
                         catch (Exception ex) { Log.Error("Media poll", ex); }
                     }
-                    if (next == null || !next.HasMedia) next = WindowTitleMedia.Find();
+                    if (next == null || !next.HasMedia)
+                    {
+                        // Window-title fallback: every poll without the media API, every 5 s as a backup with it.
+                        if (bridge == null || (now - lastTitleScan).TotalSeconds >= 5 || cmd >= 0)
+                        {
+                            lastTitleScan = now;
+                            next = WindowTitleMedia.Find();
+                        }
+                        else if (media != null && !media.FromSystemSession) next = media;   // keep the last fallback result
+                        else next = MediaSnapshot.Empty;
+                    }
                     media = next;
 
-                    privacy = privacyEnabled ? PrivacyMonitor.Read() : PrivacySnapshot.None;
+                    // Poll quickly only while something plays; otherwise relax.
+                    interval = next.IsPlaying ? 1000 : next.HasMedia ? 2000 : 3000;
+
+                    // Camera/mic: rescan when Windows signals a change (instant), plus a slow safety rescan.
+                    bool changed = watching && watcher.Changed.WaitOne(0);
+                    double sinceScan = (now - lastPrivacyScan).TotalSeconds;
+                    if (!privacyEnabled) privacy = PrivacySnapshot.None;
+                    else if (changed || sinceScan >= (watching ? 30 : 2))
+                    {
+                        if (changed) watcher.Arm();
+                        privacy = PrivacyMonitor.Read();
+                        lastPrivacyScan = now;
+                    }
                 }
                 catch (Exception ex) { Log.Error("Monitor loop", ex); }
-                wake.WaitOne(1000);
+
+                int hit = WaitHandle.WaitAny(waits, interval);
+                if (hit == 1)
+                {
+                    // Camera/mic changed: react right away (the loop re-arms the watcher and rescans).
+                    watcher.Changed.Set();
+                }
             }
+            watcher.Dispose();
         }
 
         /// <summary>Presses a standard Windows media key (previous / play-pause / next).</summary>
@@ -173,6 +220,46 @@ namespace WinIsland
             }
             // Spotify desktop shows "Artist - Song" with the bare window title "Spotify" when paused.
             return false;
+        }
+    }
+
+    /// <summary>Asks Windows to signal an event when the camera/microphone usage records change, so the island
+    /// reacts instantly without scanning the registry every second. Read-only.</summary>
+    sealed class PrivacyWatcher : IDisposable
+    {
+        public readonly AutoResetEvent Changed = new AutoResetEvent(false);
+        readonly System.Collections.Generic.List<IntPtr> keys = new System.Collections.Generic.List<IntPtr>();
+
+        public bool Start()
+        {
+            try
+            {
+                foreach (string cap in new string[] { "webcam", "microphone" })
+                {
+                    IntPtr h;
+                    if (Native.RegOpenKeyEx(Native.HKEY_CURRENT_USER, @"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\" + cap,
+                        0, Native.KEY_NOTIFY | Native.KEY_READ, out h) == 0) keys.Add(h);
+                }
+                if (keys.Count == 0) return false;
+                return Arm();
+            }
+            catch { return false; }
+        }
+
+        /// <summary>(Re-)registers for the next change. Must be called from the same long-lived thread.</summary>
+        public bool Arm()
+        {
+            bool ok = true;
+            foreach (IntPtr k in keys)
+                if (Native.RegNotifyChangeKeyValue(k, true, Native.REG_NOTIFY_CHANGE_NAME | Native.REG_NOTIFY_CHANGE_LAST_SET,
+                    Changed.SafeWaitHandle.DangerousGetHandle(), true) != 0) ok = false;
+            return ok;
+        }
+
+        public void Dispose()
+        {
+            foreach (IntPtr k in keys) Native.RegCloseKey(k);
+            keys.Clear();
         }
     }
 

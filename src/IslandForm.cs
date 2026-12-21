@@ -46,7 +46,7 @@ namespace WinIsland
         double lastFrameSec;
         int dataTicks;
 
-        bool expanded, userShown = true, autoHidden, hovered;
+        bool expanded, userShown = true, autoHidden, hovered, locked;
         bool dragging, dragMoved;
         Point dragStartCursor;
         float dragStartCenterX, dragStartPillTop;
@@ -131,6 +131,26 @@ namespace WinIsland
             monitor.PrivacyEnabled = prefs.PrivacyIndicator;
             SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            SystemEvents.SessionSwitch += OnSessionSwitch;
+        }
+
+        void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (InvokeRequired) { BeginInvoke(new MethodInvoker(delegate { OnSessionSwitch(sender, e); })); return; }
+            if (e.Reason == SessionSwitchReason.SessionLock || e.Reason == SessionSwitchReason.ConsoleDisconnect || e.Reason == SessionSwitchReason.RemoteDisconnect)
+            {
+                locked = true;
+                frameTimer.Stop();
+                monitor.Paused = true;
+            }
+            else if (e.Reason == SessionSwitchReason.SessionUnlock || e.Reason == SessionSwitchReason.ConsoleConnect || e.Reason == SessionSwitchReason.RemoteConnect)
+            {
+                locked = false;
+                monitor.Paused = false;
+                monitor.PollNow();
+                presentedSig = null;
+                RequestFrame();
+            }
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -276,7 +296,7 @@ namespace WinIsland
             if (!frameTimer.Enabled) { lastFrameSec = clock.Elapsed.TotalSeconds; frameTimer.Start(); }
         }
 
-        bool EffectiveVisible { get { return userShown && !autoHidden; } }
+        bool EffectiveVisible { get { return userShown && !autoHidden && !locked; } }
 
         bool IsPlaying
         {
@@ -286,6 +306,17 @@ namespace WinIsland
                 if (media.HasPlaybackState) return media.IsPlaying;
                 return media.HasMedia && peakPlaying;   // window-title fallback: media found + speakers active
             }
+        }
+
+        /// <summary>Frames per second for the equalizer/waveform, or 0 for none. Lower on battery; none in battery saver.</summary>
+        int LiveFps()
+        {
+            if (!EffectiveVisible || locked || !IsPlaying) return 0;
+            bool onBattery = sys.Battery >= 0 && !sys.Charging;
+            if (sys.BatterySaver) return 0;                                   // Windows battery saver: no motion at all
+            bool exp = ExpandT > 0.5f;
+            if (onBattery && prefs.PowerSaver) return exp ? 15 : 8;
+            return exp ? 30 : 15;
         }
 
         void Frame()
@@ -298,27 +329,25 @@ namespace WinIsland
             toastSpring.Step(dt);
             if (toast != null && toastSpring.Target == 0f && toastSpring.Value <= 0.001f) { toast = null; ShowNextToast(); }
 
-            bool playing = IsPlaying;
-            float target = 0f;
-            if (playing && EffectiveVisible)
+            int fps = LiveFps();
+            if (fps > 0)
             {
                 float peak = AudioMeter.GetPeak();
-                target = peak < 0f ? 0.35f : (float)Math.Min(1.0, Math.Sqrt(peak));
-            }
-            level = target > level ? level + (target - level) * 0.6f : level * 0.86f + target * 0.14f;
-            if (now - lastHistoryPush >= 0.05)
-            {
-                lastHistoryPush = now;
-                levelHistory[levelHistoryPos % levelHistory.Length] = playing ? level : 0f;
-                levelHistoryPos = (levelHistoryPos + 1) % (levelHistory.Length * 1000);
+                float target = peak < 0f ? 0.35f : (float)Math.Min(1.0, Math.Sqrt(peak));
+                level = target > level ? level + (target - level) * 0.6f : level * 0.86f + target * 0.14f;
+                if (now - lastHistoryPush >= 0.05)
+                {
+                    lastHistoryPush = now;
+                    levelHistory[levelHistoryPos % levelHistory.Length] = level;
+                    levelHistoryPos = (levelHistoryPos + 1) % (levelHistory.Length * 1000);
+                }
             }
 
-            Render();
+            Render(fps > 0);
 
             bool animating = !expandSpring.Settled || !toastSpring.Settled;
-            bool live = EffectiveVisible && playing;   // equalizer / waveform need motion
             if (animating) frameTimer.Interval = 15;
-            else if (live) frameTimer.Interval = ExpandT > 0.5f ? 33 : 50;
+            else if (fps > 0) frameTimer.Interval = 1000 / fps;
             else frameTimer.Stop();
         }
 
@@ -358,25 +387,112 @@ namespace WinIsland
             return s;
         }
 
-        void Render()
+        // Frame cache: the static picture is drawn once and reused until something visible changes.
+        Bitmap frameCache;
+        string frameSig, presentedSig;
+        readonly List<LiveItem> frameLive = new List<LiveItem>();
+        readonly PerfStats perf = new PerfStats();
+
+        /// <summary>A compact description of everything the static layer shows. Same signature = same picture.</summary>
+        string Signature(IslandState st, Rectangle r, float ox, float oy)
         {
-            if (!EffectiveVisible || !IsHandleCreated) return;
+            System.Text.StringBuilder b = new System.Text.StringBuilder(256);
+            System.Globalization.CultureInfo ic = System.Globalization.CultureInfo.InvariantCulture;
+            b.Append(st.Theme.Id).Append('|').Append(r.Width).Append('x').Append(r.Height).Append('|')
+             .Append(ox.ToString("0.0", ic)).Append(',').Append(oy.ToString("0.0", ic)).Append('|').Append(scale.ToString("0.00", ic)).Append('|')
+             .Append(st.W.ToString("0.0", ic)).Append(st.H.ToString("0.0", ic)).Append('|')
+             .Append(st.CollapsedAlpha.ToString("0.00", ic)).Append(st.ToastAlpha.ToString("0.00", ic)).Append(st.ExpandedAlpha.ToString("0.00", ic)).Append('|')
+             .Append(st.Hovered ? 'h' : '-').Append(st.HoverBtn).Append('|')
+             .Append(IslandRenderer.ShortTime(st.Now)).Append(st.Now.Day).Append('|')
+             .Append(IslandRenderer.FmtCompact(st.DownBps)).Append(IslandRenderer.FmtCompact(st.UpBps)).Append('|');
+            if (st.ExpandedAlpha > 0f)
+                b.Append(IslandRenderer.FmtFull(st.DownBps)).Append(IslandRenderer.FmtFull(st.UpBps)).Append((int)st.Cpu).Append(',').Append(st.Ram).Append('|');
+            b.Append(st.Battery).Append(st.Charging ? 'c' : '-').Append('|')
+             .Append(st.ShowTitle ? 't' : '-').Append(st.IsPlaying ? 'p' : '-').Append(st.Media.TrackKey).Append('|')
+             .Append(st.Media.Art == null ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(st.Media.Art)).Append('|');
+            if (st.Media.HasTimeline && st.ExpandedAlpha > 0f)
+                b.Append((int)st.Media.LivePosition(DateTime.UtcNow).TotalSeconds).Append('/').Append((int)st.Media.Duration.TotalSeconds).Append('|');
+            b.Append(st.PrivacyEnabled ? 'v' : '-').Append(st.Privacy.Camera ? 'C' : '-').Append(st.Privacy.Microphone ? 'M' : '-')
+             .Append(st.Privacy.CameraApp).Append(st.Privacy.MicrophoneApp).Append('|')
+             .Append(st.FocusActive ? (int)st.FocusLeft.TotalSeconds : -1).Append('|')
+             .Append(st.Toast == null ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(st.Toast)).Append('|')
+             .Append(st.ModeLabel);
+            return b.ToString();
+        }
+
+        void Render() { Render(false); }
+
+        void Render(bool liveTick)
+        {
+            if (!EffectiveVisible || locked || !IsHandleCreated) return;
             if (!Visible) Show();
             IslandState st = BuildState();
             float pillX, pillY;
             Rectangle r = WindowRect(out pillX, out pillY);
             float ox = pillX - r.X, oy = pillY - r.Y, sc = scale;
             byte opacity = (byte)Math.Max(40, Math.Min(255, prefs.OpacityPct * 255 / 100));
+            long t0 = Stopwatch.GetTimestamp();
             try
             {
-                surface.Present(Handle, r.X, r.Y, r.Width, r.Height, opacity, delegate(Graphics g)
+                bool settled = expandSpring.Settled && toastSpring.Settled;
+                if (!settled)
                 {
-                    g.TranslateTransform(ox, oy);
-                    g.ScaleTransform(sc, sc);
-                    IslandRenderer.Draw(g, st);
-                });
+                    // Morphing: the shape changes every frame, so draw everything directly (lasts ~0.4 s).
+                    frameSig = null; presentedSig = null;
+                    surface.Present(Handle, r.X, r.Y, r.Width, r.Height, opacity, true, delegate(Graphics g)
+                    {
+                        g.TranslateTransform(ox, oy);
+                        g.ScaleTransform(sc, sc);
+                        IslandRenderer.Draw(g, st);
+                    });
+                }
+                else
+                {
+                    string sig = Signature(st, r, ox, oy) + "|o" + opacity;
+                    if (sig != frameSig || frameCache == null || frameCache.Width != r.Width || frameCache.Height != r.Height)
+                    {
+                        if (frameCache == null || frameCache.Width != r.Width || frameCache.Height != r.Height)
+                        {
+                            if (frameCache != null) frameCache.Dispose();
+                            frameCache = new Bitmap(r.Width, r.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                        }
+                        using (Graphics g = Graphics.FromImage(frameCache))
+                        {
+                            g.Clear(Color.Transparent);
+                            g.TranslateTransform(ox, oy);
+                            g.ScaleTransform(sc, sc);
+                            frameLive.Clear();
+                            st.Live = frameLive;
+                            IslandRenderer.Draw(g, st);
+                            st.Live = null;
+                        }
+                        frameSig = sig;
+                    }
+                    else if (!liveTick && sig == presentedSig)
+                    {
+                        return;   // nothing on screen would change: skip the update entirely
+                    }
+
+                    Bitmap cache = frameCache;
+                    surface.Present(Handle, r.X, r.Y, r.Width, r.Height, opacity, false, delegate(Graphics g)
+                    {
+                        g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+                        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                        g.DrawImage(cache, new Rectangle(0, 0, cache.Width, cache.Height), 0, 0, cache.Width, cache.Height, GraphicsUnit.Pixel);
+                        g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceOver;
+                        if (frameLive.Count > 0)
+                        {
+                            g.TranslateTransform(ox, oy);
+                            g.ScaleTransform(sc, sc);
+                            IslandRenderer.DrawLive(g, st, frameLive);
+                        }
+                    });
+                    presentedSig = sig;
+                }
             }
             catch (Exception ex) { Log.Error("Render", ex); }
+            finally { perf.AddFrame(Stopwatch.GetTimestamp() - t0); }
         }
 
         // ================================================================== data tick (1 s)
@@ -384,16 +500,39 @@ namespace WinIsland
         void DataTick()
         {
             dataTicks++;
+            perf.Tick();
+
+            // Hidden by the user, behind a full-screen app, or the PC is locked: do almost nothing.
+            bool active = EffectiveVisible && !locked;
+            monitor.Paused = !active;
+
             IslandTheme resolved = ThemeCatalog.Resolve(prefs.ThemeId);
             if (resolved.Id != theme.Id)
             {
-                bool autoSwitch = prefs.ThemeId == "auto" && primed;
+                bool autoSwitch = prefs.ThemeId == "auto" && primed && active;
                 ApplyTheme();
                 if (autoSwitch) Enqueue(new Toast(ToastKind.Theme, ThemeCatalog.Greeting(theme), theme.Name + " theme is on", ""));
             }
 
+            // focus timer (runs even while hidden)
+            if (focusActive && DateTime.Now >= focusEnd)
+            {
+                int mins = (int)Math.Round((focusEnd - focusStart).TotalMinutes);
+                focusActive = false;
+                ForceToast(new Toast(ToastKind.Focus, "Focus session complete", mins + " minutes \u2022 time for a break", ""));
+                try { SystemSounds.Asterisk.Play(); } catch { }
+            }
+
+            // auto-hide over full-screen apps (games, videos, presentations) - a few cheap window queries
+            if (userShown && !locked)
+            {
+                bool fs = prefs.HideInFullscreen && SystemMonitor.ForegroundIsFullscreen(Handle, screen);
+                if (fs != autoHidden) { autoHidden = fs; ApplyVisibility(); active = EffectiveVisible; monitor.Paused = !active; }
+            }
+            if (!active) { primed = false; return; }   // re-prime on return so stale changes don't fire alerts
+
             sys.Sample();
-            if (dataTicks % 15 == 0) AudioMeter.Reset();   // follow default-speaker changes (headphones etc.)
+            if (dataTicks % 30 == 0 && (IsPlaying || !media.HasPlaybackState)) AudioMeter.Reset();   // follow headphone/speaker switches
 
             // media
             MediaSnapshot m = monitor.Media;
@@ -416,7 +555,7 @@ namespace WinIsland
             }
 
             // play state fallback from the speaker level (only when Windows didn't tell us)
-            if (!media.HasPlaybackState)
+            if (!media.HasPlaybackState && media.HasMedia)
             {
                 float peak = AudioMeter.GetPeak();
                 if (peak >= 0f)
@@ -453,27 +592,14 @@ namespace WinIsland
             }
             lastBattery = sys.Battery;
 
-            // focus timer
-            if (focusActive && DateTime.Now >= focusEnd)
-            {
-                int mins = (int)Math.Round((focusEnd - focusStart).TotalMinutes);
-                focusActive = false;
-                ForceToast(new Toast(ToastKind.Focus, "Focus session complete", mins + " minutes \u2022 time for a break", ""));
-                try { SystemSounds.Asterisk.Play(); } catch { }
-            }
-
             // toast expiry
             if (toast != null && toastSpring.Target > 0f && DateTime.UtcNow >= toastUntil) { toastSpring.Target = 0f; }
 
-            // auto-hide over full-screen apps (games, videos, presentations)
-            bool fs = prefs.HideInFullscreen && SystemMonitor.ForegroundIsFullscreen(Handle, screen);
-            if (fs != autoHidden) { autoHidden = fs; ApplyVisibility(); }
-
-            if (EffectiveVisible && dataTicks % 5 == 0 && IsHandleCreated)
+            if (dataTicks % 5 == 0 && IsHandleCreated)
                 Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
 
             primed = true;
-            RequestFrame();
+            RequestFrame();   // renders once; skipped entirely if nothing visible changed
         }
 
         static string JoinNonEmpty(string a, string b)
@@ -635,8 +761,8 @@ namespace WinIsland
 
         void ApplyVisibility()
         {
-            if (EffectiveVisible) { if (!Visible) Show(); RequestFrame(); }
-            else { frameTimer.Stop(); if (Visible) Hide(); }
+            if (EffectiveVisible) { if (!Visible) Show(); monitor.Paused = false; monitor.PollNow(); presentedSig = null; RequestFrame(); }
+            else { frameTimer.Stop(); monitor.Paused = true; if (Visible) Hide(); }
             UpdateMenuText();
         }
 
@@ -770,6 +896,7 @@ namespace WinIsland
                 "A live-activity island for Windows 10/11.\n\n" +
                 "Now-playing source: " + media + "\n" +
                 "Settings: " + AppPrefs.Folder + "\n\n" +
+                perf.Summary() + "\n\n" +
                 "100% offline. No telemetry. No admin rights.\n" +
                 "MIT License.",
                 "About " + AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -787,6 +914,8 @@ namespace WinIsland
         {
             SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
+            if (frameCache != null) { frameCache.Dispose(); frameCache = null; }
             try
             {
                 Native.UnregisterHotKey(Handle, HK_VISIBLE); Native.UnregisterHotKey(Handle, HK_TITLE);

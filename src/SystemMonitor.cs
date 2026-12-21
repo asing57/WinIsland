@@ -14,6 +14,17 @@ namespace WinIsland
         public uint Ram;
         public int Battery = -1;
         public bool Charging;
+        public bool BatterySaver;     // Windows battery saver / energy saver is on
+
+        // Adapter list is cached: enumerating adapters is the expensive part, reading their counters is cheap.
+        NetworkInterface[] adapters;
+        DateTime adaptersAt = DateTime.MinValue;
+        volatile bool adaptersDirty = true;
+
+        public SystemMonitor()
+        {
+            try { NetworkChange.NetworkAddressChanged += delegate { adaptersDirty = true; }; } catch { }
+        }
 
         long lastRx = -1, lastTx = -1;
         DateTime lastNet = DateTime.MinValue;
@@ -39,25 +50,37 @@ namespace WinIsland
             SampleBattery();
         }
 
+        void RefreshAdapters()
+        {
+            System.Collections.Generic.List<NetworkInterface> phys = new System.Collections.Generic.List<NetworkInterface>();
+            System.Collections.Generic.List<NetworkInterface> virt = new System.Collections.Generic.List<NetworkInterface>();
+            foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback || ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
+                if (IsVirtual(ni)) virt.Add(ni); else phys.Add(ni);
+            }
+            if (phys.Count == 0) phys = virt;   // e.g. only a VPN adapter is up
+            adapters = phys.ToArray();
+            adaptersAt = DateTime.UtcNow;
+            adaptersDirty = false;
+            lastRx = -1;                        // the set changed: skip one sample instead of showing a false spike
+        }
+
         void SampleNetwork()
         {
             DateTime now = DateTime.UtcNow;
-            long rx = 0, tx = 0, rxAll = 0, txAll = 0;
-            int physical = 0;
+            long rx = 0, tx = 0;
             try
             {
-                foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+                if (adapters == null || adaptersDirty || (now - adaptersAt).TotalSeconds > 60) RefreshAdapters();
+                foreach (NetworkInterface ni in adapters)
                 {
-                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
-                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback || ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
                     IPInterfaceStatistics st = ni.GetIPStatistics();   // 64-bit counters
-                    rxAll += st.BytesReceived; txAll += st.BytesSent;
-                    if (IsVirtual(ni)) continue;
-                    rx += st.BytesReceived; tx += st.BytesSent; physical++;
+                    rx += st.BytesReceived; tx += st.BytesSent;
                 }
             }
-            catch { return; }
-            if (physical == 0) { rx = rxAll; tx = txAll; }   // e.g. only a VPN adapter is up
+            catch { adaptersDirty = true; lastRx = -1; return; }
 
             if (lastRx >= 0 && lastNet != DateTime.MinValue)
             {
@@ -94,18 +117,12 @@ namespace WinIsland
 
         void SampleBattery()
         {
-            try
-            {
-                PowerStatus ps = SystemInformation.PowerStatus;
-                BatteryChargeStatus cs = ps.BatteryChargeStatus;
-                if ((cs & BatteryChargeStatus.NoSystemBattery) != 0 || cs == BatteryChargeStatus.Unknown || ps.BatteryLifePercent > 1.0f)
-                {
-                    Battery = -1; Charging = false; return;
-                }
-                Battery = (int)Math.Round(ps.BatteryLifePercent * 100f);
-                Charging = ps.PowerLineStatus == PowerLineStatus.Online;
-            }
-            catch { Battery = -1; }
+            Native.SYSTEM_POWER_STATUS ps;
+            if (!Native.GetSystemPowerStatus(out ps)) { Battery = -1; Charging = false; BatterySaver = false; return; }
+            BatterySaver = ps.SystemStatusFlag == 1;
+            if ((ps.BatteryFlag & 128) != 0 || ps.BatteryFlag == 255 || ps.BatteryLifePercent > 100) { Battery = -1; Charging = false; return; }
+            Battery = ps.BatteryLifePercent;
+            Charging = ps.ACLineStatus == 1;
         }
 
         /// <summary>True when the foreground window covers the whole monitor (game, video, slideshow).</summary>

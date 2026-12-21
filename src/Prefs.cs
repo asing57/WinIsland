@@ -13,6 +13,7 @@ namespace WinIsland
         public bool LiveAlerts = true;
         public bool PrivacyIndicator = true;
         public bool HideInFullscreen = true;
+        public bool PowerSaver = true;           // fewer animation frames on battery
         public int OpacityPct = 100;
         public string Position = "top-center";   // top-center | top-left | top-right | bottom-center | custom
         public string Monitor = "";              // Screen.DeviceName, "" = primary
@@ -33,7 +34,7 @@ namespace WinIsland
         {
             AppPrefs d = new AppPrefs();
             ThemeId = d.ThemeId; ShowTitle = d.ShowTitle; LiveAlerts = d.LiveAlerts; PrivacyIndicator = d.PrivacyIndicator;
-            HideInFullscreen = d.HideInFullscreen; OpacityPct = d.OpacityPct; Position = d.Position; Monitor = d.Monitor;
+            HideInFullscreen = d.HideInFullscreen; PowerSaver = d.PowerSaver; OpacityPct = d.OpacityPct; Position = d.Position; Monitor = d.Monitor;
             CustomX = d.CustomX; CustomY = d.CustomY;
             Save();
         }
@@ -57,6 +58,7 @@ namespace WinIsland
                 if (kv.TryGetValue("liveAlerts", out v)) p.LiveAlerts = v != "0";
                 if (kv.TryGetValue("privacyIndicator", out v)) p.PrivacyIndicator = v != "0";
                 if (kv.TryGetValue("hideInFullscreen", out v)) p.HideInFullscreen = v != "0";
+                if (kv.TryGetValue("powerSaver", out v)) p.PowerSaver = v != "0";
                 if (kv.TryGetValue("opacity", out v)) { int op; if (int.TryParse(v, out op)) p.OpacityPct = Math.Max(40, Math.Min(100, op)); }
                 if (kv.TryGetValue("position", out v) && Array.IndexOf(PositionKeys, v) >= 0) p.Position = v;
                 if (kv.TryGetValue("monitor", out v)) p.Monitor = v;
@@ -102,6 +104,7 @@ namespace WinIsland
                     "liveAlerts=" + (LiveAlerts ? "1" : "0"),
                     "privacyIndicator=" + (PrivacyIndicator ? "1" : "0"),
                     "hideInFullscreen=" + (HideInFullscreen ? "1" : "0"),
+                    "powerSaver=" + (PowerSaver ? "1" : "0"),
                     "opacity=" + OpacityPct.ToString(ic),
                     "position=" + Position,
                     "monitor=" + Monitor,
@@ -119,13 +122,18 @@ namespace WinIsland
     static class Log
     {
         static readonly object gate = new object();
+        static readonly Dictionary<string, DateTime> lastWrite = new Dictionary<string, DateTime>();
 
+        /// <summary>Writes at most one entry per context every 10 minutes, so a recurring problem never causes constant disk writes.</summary>
         public static void Error(string context, Exception ex)
         {
             try
             {
                 lock (gate)
                 {
+                    DateTime last;
+                    if (lastWrite.TryGetValue(context, out last) && (DateTime.UtcNow - last).TotalMinutes < 10) return;
+                    lastWrite[context] = DateTime.UtcNow;
                     Directory.CreateDirectory(AppPrefs.Folder);
                     string path = Path.Combine(AppPrefs.Folder, "error.log");
                     FileInfo fi = new FileInfo(path);

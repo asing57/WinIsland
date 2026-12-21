@@ -8,6 +8,14 @@ using System.Globalization;
 
 namespace WinIsland
 {
+    enum LiveKind { Equalizer, Waveform }
+
+    struct LiveItem
+    {
+        public LiveKind Kind; public float X, Cy, W, MaxH, A; public Color C;
+        public LiveItem(LiveKind k, float x, float cy, float w, float maxH, float a, Color c) { Kind = k; X = x; Cy = cy; W = w; MaxH = maxH; A = a; C = c; }
+    }
+
     static class IslandRenderer
     {
         public const float ColW = 344f, ColH = 38f, ColR = 19f;
@@ -117,7 +125,7 @@ namespace WinIsland
             if (s.IsPlaying)
             {
                 right -= 12f;
-                DrawEqualizer(g, s, right - 19f, cy, 19f, 14f, Gfx.WithAlpha(t.Accent2, a));
+                Live(g, s, LiveKind.Equalizer, right - 19f, cy, 19f, 14f, a, Gfx.WithAlpha(t.Accent2, a));
                 right -= 19f;
             }
 
@@ -237,7 +245,7 @@ namespace WinIsland
                 using (GraphicsPath bp = Gfx.RoundRect(ax, ay, asz, asz, 15f))
                 using (LinearGradientBrush bb = new LinearGradientBrush(new RectangleF(ax, ay, asz, asz), Gfx.WithAlpha(t.Accent1, a), Gfx.WithAlpha(t.Accent2, a), 45f))
                     g.FillPath(bb, bp);
-                if (s.IsPlaying) DrawEqualizer(g, s, ax + 15f, ay + asz / 2f, 24f, 24f, Gfx.WithAlpha(Color.White, a));
+                if (s.IsPlaying) Live(g, s, LiveKind.Equalizer, ax + 15f, ay + asz / 2f, 24f, 24f, a, Gfx.WithAlpha(Color.White, a));
                 else Gfx.DrawThemeMotif(g, t, ax + asz / 2f, ay + asz / 2f, 12f, Gfx.A(a, 255));
             }
 
@@ -280,7 +288,7 @@ namespace WinIsland
                     g.FillPath(fb, fp);
                 Gfx.FillCircle(g, tp, bx + fw, py, 4.5f);
             }
-            else DrawWaveform(g, s, 22f, py, w - 44f, a);
+            else Live(g, s, LiveKind.Waveform, 22f, py, w - 44f, 18f, a, Color.Empty);
 
             // --- controls
             for (int i = 0; i < Btn.Count; i++)
@@ -401,6 +409,31 @@ namespace WinIsland
             using (Pen p = new Pen(Color.FromArgb(Gfx.A(a, 40), 255, 255, 255), 1f))
             using (GraphicsPath e = Gfx.RoundRect(x + 0.5f, y + 0.5f, size - 1f, size - 1f, radius))
                 g.DrawPath(p, e);
+        }
+
+        // ------------------------------------------------------------------ live (animated) layer
+        // Everything above is static between data updates and is cached by the window as a bitmap.
+        // Only these items move every frame, so an animation frame costs a bitmap copy plus a few bars.
+
+        static void Live(Graphics g, IslandState s, LiveKind kind, float x, float cy, float w, float maxH, float a, Color c)
+        {
+            if (s.Live != null) { s.Live.Add(new LiveItem(kind, x, cy, w, maxH, a, c)); return; }
+            DrawLiveItem(g, s, new LiveItem(kind, x, cy, w, maxH, a, c));
+        }
+
+        /// <summary>Draws the animated items recorded during a static pass (s.Live).</summary>
+        public static void DrawLive(Graphics g, IslandState s, System.Collections.Generic.List<LiveItem> items)
+        {
+            if (items == null || items.Count == 0) return;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            foreach (LiveItem it in items) DrawLiveItem(g, s, it);
+        }
+
+        static void DrawLiveItem(Graphics g, IslandState s, LiveItem it)
+        {
+            if (it.Kind == LiveKind.Equalizer) DrawEqualizer(g, s, it.X, it.Cy, it.W, it.MaxH, it.C);
+            else DrawWaveform(g, s, it.X, it.Cy, it.W, it.A);
         }
 
         /// <summary>Four bars whose heights follow the real audio level.</summary>

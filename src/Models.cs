@@ -106,5 +106,8 @@ namespace WinIsland
 
         public int HoverBtn = Btn.None;
         public bool Hovered;
+
+        /// <summary>When set, animated items are recorded here instead of drawn (static/cached pass).</summary>
+        public System.Collections.Generic.List<LiveItem> Live;
     }
 }

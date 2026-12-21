@@ -169,7 +169,7 @@ namespace WinIsland
         readonly Action onApply;
         readonly List<ThemeSwatch> swatches = new List<ThemeSwatch>();
         readonly IslandPreview preview;
-        CheckBox chkTitle, chkAlerts, chkPrivacy, chkFullscreen, chkStartup;
+        CheckBox chkTitle, chkAlerts, chkPrivacy, chkFullscreen, chkStartup, chkPower;
         ComboBox cmbPos, cmbDisplay;
         TrackBar tbOpacity;
         Label lblOpacity;
@@ -220,6 +220,8 @@ namespace WinIsland
             chkPrivacy = AddCheck("Camera && microphone indicator", pad, 498);
             chkFullscreen = AddCheck("Hide over full-screen apps", c2, 450);
             chkStartup = AddCheck("Start with Windows", c2, 474);
+            chkPower = AddCheck("Save power on battery", c2, 498);
+            chkPower.CheckedChanged += delegate { if (syncing) return; prefs.PowerSaver = chkPower.Checked; Commit(); };
 
             chkTitle.CheckedChanged += delegate { if (syncing) return; prefs.ShowTitle = chkTitle.Checked; Commit(); };
             chkAlerts.CheckedChanged += delegate { if (syncing) return; prefs.LiveAlerts = chkAlerts.Checked; Commit(); };
@@ -384,6 +386,7 @@ namespace WinIsland
                 chkAlerts.Checked = prefs.LiveAlerts;
                 chkPrivacy.Checked = prefs.PrivacyIndicator;
                 chkFullscreen.Checked = prefs.HideInFullscreen;
+                chkPower.Checked = prefs.PowerSaver;
                 chkStartup.Checked = StartupShortcut.IsEnabled;
                 int pi = Array.IndexOf(AppPrefs.PositionKeys, prefs.Position);
                 cmbPos.SelectedIndex = pi >= 0 ? pi : 0;

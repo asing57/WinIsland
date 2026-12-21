@@ -64,7 +64,7 @@ Auto follows your clock (Morning, Day, Afternoon, Evening, Night). There are als
 - **Sharp on every display:** per-monitor DPI aware, crisp at 100–200% scaling, with real anti-aliased edges and a soft shadow.
 - **Multi-monitor:** choose the display, or drag the pill anywhere (it remembers where you left it).
 - **Steps aside for full-screen apps:** hides automatically for games, full-screen video and slideshows.
-- **Light on resources:** animation runs only while something moves; otherwise the island just updates once a second.
+- **Light on your laptop:** see [Performance](#performance) below.
 
 <img src="docs/settings.png" width="420" alt="Settings window with live preview, theme grid and options">
 
@@ -106,6 +106,26 @@ Optional: tick **Settings → Start with Windows**.
 
 To uninstall, quit WinIsland, untick *Start with Windows* if you enabled it, then delete the folder and `%AppData%\WinIsland`.
 
+## Performance
+
+WinIsland is built to stay in the background:
+
+- **Draws only what changes.** The pill is drawn once and kept as an image. Each animation frame copies that image and redraws only the moving audio bars. A frame that hasn't changed is not sent to the screen.
+- **Idle means idle.** With nothing playing, the island updates once a second (the clock, network and battery figures).
+- **Stops completely** while the island is hidden, a full-screen app is in front, or the PC is locked. Animation and background polling both stop.
+- **Battery aware.** On battery the animation runs at half rate (*Save power on battery*, on by default). With Windows *Battery saver* on, it doesn't animate at all.
+- **Event driven.** Camera and microphone changes come from Windows notifications, not constant scanning. The network adapter list is cached and refreshed only when adapters change. Media polling slows down when nothing plays.
+- **Small and offline.** One small .exe with no services, drivers, network connections or telemetry. Error logging is capped at one entry per problem every 10 minutes.
+
+Measured off-Windows with the same drawing code at 150% scaling:
+
+| | Before | Now |
+|---|---|---|
+| Animation frame, collapsed pill | 2.2 ms | 0.03 ms |
+| Animation frame, expanded card | 4.5–6.8 ms | 0.13 ms |
+
+Windows numbers will differ. To check on your own PC, right-click the island and choose **About**. It shows the app's CPU (same scale as Task Manager), memory, screen updates per second and time per update.
+
 ## Requirements
 
 - Windows 10 or 11 (64- or 32-bit), with the built-in .NET Framework 4.x (present by default).
@@ -122,6 +142,7 @@ src/
   MediaSession.cs     Windows media session (title, artist, art, progress, controls)
   MediaMonitor.cs     background thread: now playing + camera/mic detection, window-title fallback
   SystemMonitor.cs    network, CPU, RAM, battery, speaker level, full-screen detection
+  PerfStats.cs        self-measurement shown in About (CPU, memory, updates/s)
   Native.cs           Win32 interop + per-pixel-alpha layered window surface
   Gfx.cs, Theme.cs, Models.cs, Prefs.cs
 tools/

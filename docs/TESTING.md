@@ -43,6 +43,15 @@ Run through this on the laptop you'll demo on, about 15 minutes. Tick each line.
 - [ ] **Start with Windows** creates `WinIsland.lnk` in `shell:startup`; unticking removes it
 - [ ] **Reset defaults** restores Auto theme, 100% opacity, top centre
 
-## Resources (optional, good for the pitch)
-- [ ] Task Manager → Details → WinIsland.exe: note CPU when idle, while music plays (collapsed), and memory
+## Performance (do this before relying on it daily)
+Let it run 1–2 minutes in each state, then check right-click → **About** (or Task Manager → Details → WinIsland.exe).
+Rough expectations on a typical laptop: CPU close to 0% when idle and around 1% or less while animating, with memory in the tens of MB. If you see much more, send the About line and `%AppData%\WinIsland\error.log`.
+
+- [ ] Nothing playing, collapsed: 1 screen update/s or fewer
+- [ ] Music playing, collapsed: about 15 updates/s on mains power, 8 on battery
+- [ ] Music playing, expanded: about 30 on mains power, 15 on battery
+- [ ] Windows Battery saver on: about 1 update/s (no animation)
+- [ ] Full-screen video or game in front: 0 (island hidden, polling stopped)
+- [ ] Hidden (Ctrl+Alt+I) or PC locked: 0
+- [ ] Join a call with camera or mic: the indicator appears within about a second
 - [ ] If anything misbehaves, check `%AppData%\WinIsland\error.log`
