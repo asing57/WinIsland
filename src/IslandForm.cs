@@ -1,0 +1,839 @@
+// WinIsland - the island window: layout, animation, input, alerts, tray and hotkeys.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Media;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace WinIsland
+{
+    /// <summary>Critically-damped-ish spring used for the island's morphing animation (a little bounce).</summary>
+    sealed class Spring
+    {
+        public float Value, Velocity, Target;
+        public bool Settled { get { return Value == Target && Velocity == 0f; } }
+
+        public void Step(float dt)
+        {
+            const float k = 260f, d = 26f;
+            while (dt > 0f)
+            {
+                float h = Math.Min(dt, 1f / 240f);
+                float acc = (Target - Value) * k - Velocity * d;
+                Velocity += acc * h;
+                Value += Velocity * h;
+                dt -= h;
+            }
+            if (Math.Abs(Target - Value) < 0.002f && Math.Abs(Velocity) < 0.02f) { Value = Target; Velocity = 0f; }
+        }
+    }
+
+    sealed class IslandForm : Form
+    {
+        const int HK_VISIBLE = 9001, HK_TITLE = 9002, HK_EXPAND = 9003, HK_FOCUS = 9004;
+        const uint VK_I = 0x49, VK_T = 0x54, VK_E = 0x45, VK_F = 0x46;
+
+        readonly AppPrefs prefs;
+        IslandTheme theme;
+        readonly BackgroundMonitor monitor = new BackgroundMonitor();
+        readonly SystemMonitor sys = new SystemMonitor();
+        readonly LayeredSurface surface = new LayeredSurface();
+        readonly Spring expandSpring = new Spring(), toastSpring = new Spring();
+        readonly Timer frameTimer, dataTimer;
+        readonly Stopwatch clock = Stopwatch.StartNew();
+        double lastFrameSec;
+        int dataTicks;
+
+        bool expanded, userShown = true, autoHidden, hovered;
+        bool dragging, dragMoved;
+        Point dragStartCursor;
+        float dragStartCenterX, dragStartPillTop;
+        int hoverBtn = Btn.None;
+
+        // placement (physical screen pixels)
+        float scale = 1f;
+        Rectangle work;
+        Screen screen;
+        float anchorX, anchorY;   // pill centre-x, and pill top (or bottom when anchorBottom)
+        bool anchorBottom;
+
+        // live data
+        MediaSnapshot media = MediaSnapshot.Empty;
+        Bitmap shownArt;
+        PrivacySnapshot privacy = PrivacySnapshot.None;
+        float level;
+        readonly float[] levelHistory = new float[96];
+        int levelHistoryPos;
+        double lastHistoryPush;
+        int silentTicks;
+        bool peakPlaying;
+        DateTime manualPlayUntil = DateTime.MinValue;
+        bool manualPlaying;
+
+        // alerts
+        readonly Queue<Toast> toastQueue = new Queue<Toast>();
+        Toast toast;
+        DateTime toastUntil = DateTime.MinValue;
+        bool primed;              // first data tick seen (suppresses alerts at startup)
+        string lastTrackKey = "";
+        int lastBattery = -2;
+        bool lastCharging, warned20, warned10;
+
+        // focus timer
+        bool focusActive;
+        DateTime focusStart, focusEnd;
+
+        NotifyIcon tray;
+        ContextMenuStrip menu;
+        ToolStripMenuItem miExpand, miTitle, miShow, miFocus;
+        SettingsForm settings;
+
+        public IslandForm()
+        {
+            prefs = AppPrefs.Load();
+            theme = ThemeCatalog.Resolve(prefs.ThemeId);
+
+            Text = AppInfo.Name;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            Size = new Size(1, 1);
+            Cursor = Cursors.Hand;
+            Location = new Point(-2000, -2000);
+
+            BuildMenu();
+            ContextMenuStrip = menu;
+
+            tray = new NotifyIcon();
+            tray.Text = AppInfo.Name + " (click to show/hide)";
+            tray.Icon = MakeTrayIcon(theme.Accent1);
+            tray.ContextMenuStrip = menu;
+            tray.Visible = true;
+            tray.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) SetUserShown(!userShown); };
+
+            MouseEnter += delegate { hovered = true; RequestFrame(); };
+            MouseLeave += delegate { hovered = false; hoverBtn = Btn.None; RequestFrame(); };
+            MouseDown += OnMouseDownIsland;
+            MouseMove += OnMouseMoveIsland;
+            MouseUp += OnMouseUpIsland;
+
+            frameTimer = new Timer();
+            frameTimer.Interval = 15;
+            frameTimer.Tick += delegate { Frame(); };
+
+            dataTimer = new Timer();
+            dataTimer.Interval = 1000;
+            dataTimer.Tick += delegate { DataTick(); };
+
+            monitor.PrivacyEnabled = prefs.PrivacyIndicator;
+            SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOPMOST;
+                return cp;
+            }
+        }
+
+        // Layered windows are painted with UpdateLayeredWindow; WinForms painting is not used.
+        protected override void OnPaintBackground(PaintEventArgs e) { }
+        protected override void OnPaint(PaintEventArgs e) { }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            RegisterHotKeys();
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            sys.Sample();
+            monitor.Start();
+            UpdatePlacement();
+            dataTimer.Start();
+            DataTick();
+            RequestFrame();
+            StartupShortcut.RefreshIfEnabled();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Native.WM_HOTKEY)
+            {
+                switch (m.WParam.ToInt32())
+                {
+                    case HK_VISIBLE: SetUserShown(!userShown); return;
+                    case HK_TITLE: SetTitleVisible(!prefs.ShowTitle); return;
+                    case HK_EXPAND: if (!userShown) SetUserShown(true); ToggleExpand(); return;
+                    case HK_FOCUS: ToggleFocus(25); return;
+                }
+            }
+            else if (m.Msg == Native.WM_NCHITTEST)
+            {
+                // Let clicks on the soft shadow fall through to the pill's own hit area only.
+                base.WndProc(ref m);
+                Point p = PointToClient(new Point((short)(m.LParam.ToInt64() & 0xFFFF), (short)((m.LParam.ToInt64() >> 16) & 0xFFFF)));
+                PointF lp = ToLogical(p);
+                if (lp.X < 0 || lp.Y < 0 || lp.X > CurW() || lp.Y > CurH()) m.Result = new IntPtr(Native.HTTRANSPARENT);
+                return;
+            }
+            else if (m.Msg == Native.WM_DISPLAYCHANGE || m.Msg == Native.WM_DPICHANGED)
+            {
+                base.WndProc(ref m);
+                UpdatePlacement();
+                RequestFrame();
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        void RegisterHotKeys()
+        {
+            uint mods = Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT;
+            Native.RegisterHotKey(Handle, HK_VISIBLE, mods, VK_I);
+            Native.RegisterHotKey(Handle, HK_TITLE, mods, VK_T);
+            Native.RegisterHotKey(Handle, HK_EXPAND, mods, VK_E);
+            Native.RegisterHotKey(Handle, HK_FOCUS, mods, VK_F);
+        }
+
+        // ================================================================== geometry & placement
+
+        static float Lerp(float a, float b, float t) { return a + (b - a) * t; }
+
+        float ExpandT { get { return Math.Max(-0.06f, Math.Min(1.06f, expandSpring.Value)); } }
+        float ToastT { get { return Math.Max(-0.06f, Math.Min(1.06f, toastSpring.Value)); } }
+
+        float CurW() { return Lerp(Lerp(IslandRenderer.ColW, IslandRenderer.ToastW, ToastT), IslandRenderer.ExpW, ExpandT); }
+        float CurH() { return Lerp(Lerp(IslandRenderer.ColH, IslandRenderer.ToastH, ToastT), IslandRenderer.ExpH, ExpandT); }
+        float CurR() { return Lerp(Lerp(IslandRenderer.ColR, IslandRenderer.ToastR, ToastT), IslandRenderer.ExpR, ExpandT); }
+
+        Screen TargetScreen()
+        {
+            if (!string.IsNullOrEmpty(prefs.Monitor))
+                foreach (Screen s in Screen.AllScreens) if (s.DeviceName == prefs.Monitor) return s;
+            return Screen.PrimaryScreen;
+        }
+
+        /// <summary>Recomputes the monitor, DPI scale and anchor point from the preferences.</summary>
+        void UpdatePlacement()
+        {
+            screen = TargetScreen();
+            work = screen.WorkingArea;
+            scale = Native.ScaleAt(new Point(work.Left + work.Width / 2, work.Top + work.Height / 2));
+            float edge = 10f * scale, side = 18f * scale;
+            float colHalf = IslandRenderer.ColW * scale / 2f;
+            anchorBottom = false;
+            switch (prefs.Position)
+            {
+                case "top-left": anchorX = work.Left + side + colHalf; anchorY = work.Top + edge; break;
+                case "top-right": anchorX = work.Right - side - colHalf; anchorY = work.Top + edge; break;
+                case "bottom-center": anchorX = work.Left + work.Width / 2f; anchorY = work.Bottom - edge; anchorBottom = true; break;
+                case "custom":
+                    anchorX = work.Left + prefs.CustomX * work.Width;
+                    float py = work.Top + prefs.CustomY * work.Height;
+                    anchorBottom = prefs.CustomY > 0.5f;
+                    anchorY = py;
+                    break;
+                default: anchorX = work.Left + work.Width / 2f; anchorY = work.Top + edge; break;
+            }
+        }
+
+        /// <summary>Window rectangle (physical px) for the current animated size, clamped to the work area.</summary>
+        Rectangle WindowRect(out float pillX, out float pillY)
+        {
+            float w = CurW() * scale, h = CurH() * scale, m = IslandRenderer.Margin * scale, pad = 6f * scale;
+            pillX = anchorX - w / 2f;
+            pillY = anchorBottom ? anchorY - h : anchorY;
+            pillX = Math.Max(work.Left + pad, Math.Min(work.Right - pad - w, pillX));
+            pillY = Math.Max(work.Top + pad * 0.5f, Math.Min(work.Bottom - pad * 0.5f - h, pillY));
+            int x = (int)Math.Floor(pillX - m), y = (int)Math.Floor(pillY - m);
+            return new Rectangle(x, y, (int)Math.Ceiling(w + m * 2f) + 1, (int)Math.Ceiling(h + m * 2f) + 1);
+        }
+
+        PointF ToLogical(Point client)
+        {
+            float pillX, pillY;
+            Rectangle r = WindowRect(out pillX, out pillY);
+            float ox = pillX - r.X, oy = pillY - r.Y;
+            return new PointF((client.X - ox) / scale, (client.Y - oy) / scale);
+        }
+
+        // ================================================================== frame loop
+
+        void RequestFrame()
+        {
+            if (!frameTimer.Enabled) { lastFrameSec = clock.Elapsed.TotalSeconds; frameTimer.Start(); }
+        }
+
+        bool EffectiveVisible { get { return userShown && !autoHidden; } }
+
+        bool IsPlaying
+        {
+            get
+            {
+                if (DateTime.UtcNow < manualPlayUntil) return manualPlaying;
+                if (media.HasPlaybackState) return media.IsPlaying;
+                return media.HasMedia && peakPlaying;   // window-title fallback: media found + speakers active
+            }
+        }
+
+        void Frame()
+        {
+            double now = clock.Elapsed.TotalSeconds;
+            float dt = (float)Math.Min(0.05, Math.Max(0.001, now - lastFrameSec));
+            lastFrameSec = now;
+
+            expandSpring.Step(dt);
+            toastSpring.Step(dt);
+            if (toast != null && toastSpring.Target == 0f && toastSpring.Value <= 0.001f) { toast = null; ShowNextToast(); }
+
+            bool playing = IsPlaying;
+            float target = 0f;
+            if (playing && EffectiveVisible)
+            {
+                float peak = AudioMeter.GetPeak();
+                target = peak < 0f ? 0.35f : (float)Math.Min(1.0, Math.Sqrt(peak));
+            }
+            level = target > level ? level + (target - level) * 0.6f : level * 0.86f + target * 0.14f;
+            if (now - lastHistoryPush >= 0.05)
+            {
+                lastHistoryPush = now;
+                levelHistory[levelHistoryPos % levelHistory.Length] = playing ? level : 0f;
+                levelHistoryPos = (levelHistoryPos + 1) % (levelHistory.Length * 1000);
+            }
+
+            Render();
+
+            bool animating = !expandSpring.Settled || !toastSpring.Settled;
+            bool live = EffectiveVisible && playing;   // equalizer / waveform need motion
+            if (animating) frameTimer.Interval = 15;
+            else if (live) frameTimer.Interval = ExpandT > 0.5f ? 33 : 50;
+            else frameTimer.Stop();
+        }
+
+        IslandState BuildState()
+        {
+            IslandState s = new IslandState();
+            s.Theme = theme;
+            s.ModeLabel = (prefs.ThemeId == "auto" ? "Auto \u2022 " + theme.Name : theme.Name + " theme") + " \u2022 Live monitor";
+            s.W = CurW(); s.H = CurH(); s.R = CurR();
+            float e = Gfx.Clamp01(ExpandT), t = Gfx.Clamp01(ToastT);
+            s.ExpandedAlpha = Gfx.Clamp01((e - 0.55f) / 0.45f);
+            s.CollapsedAlpha = Gfx.Clamp01(1f - e / 0.35f) * Gfx.Clamp01(1f - t / 0.45f);
+            s.ToastAlpha = Gfx.Clamp01((t - 0.45f) / 0.55f) * Gfx.Clamp01(1f - e / 0.35f);
+            s.Toast = toast;
+            s.Media = media;
+            s.ShowTitle = prefs.ShowTitle;
+            s.IsPlaying = IsPlaying;
+            s.Level = level;
+            s.LevelHistory = levelHistory;
+            s.LevelHistoryPos = levelHistoryPos % levelHistory.Length;
+            s.Time = (float)clock.Elapsed.TotalSeconds;
+            s.DownBps = sys.DownBps; s.UpBps = sys.UpBps; s.Cpu = sys.Cpu; s.Ram = sys.Ram;
+            s.Battery = sys.Battery; s.Charging = sys.Charging;
+            s.PrivacyEnabled = prefs.PrivacyIndicator;
+            s.Privacy = privacy;
+            s.Now = DateTime.Now;
+            s.FocusActive = focusActive;
+            if (focusActive)
+            {
+                TimeSpan total = focusEnd - focusStart, left = focusEnd - DateTime.Now;
+                if (left < TimeSpan.Zero) left = TimeSpan.Zero;
+                s.FocusLeft = left;
+                s.FocusProgress = total.TotalSeconds > 0 ? (float)(1.0 - left.TotalSeconds / total.TotalSeconds) : 1f;
+            }
+            s.HoverBtn = hoverBtn;
+            s.Hovered = hovered;
+            return s;
+        }
+
+        void Render()
+        {
+            if (!EffectiveVisible || !IsHandleCreated) return;
+            if (!Visible) Show();
+            IslandState st = BuildState();
+            float pillX, pillY;
+            Rectangle r = WindowRect(out pillX, out pillY);
+            float ox = pillX - r.X, oy = pillY - r.Y, sc = scale;
+            byte opacity = (byte)Math.Max(40, Math.Min(255, prefs.OpacityPct * 255 / 100));
+            try
+            {
+                surface.Present(Handle, r.X, r.Y, r.Width, r.Height, opacity, delegate(Graphics g)
+                {
+                    g.TranslateTransform(ox, oy);
+                    g.ScaleTransform(sc, sc);
+                    IslandRenderer.Draw(g, st);
+                });
+            }
+            catch (Exception ex) { Log.Error("Render", ex); }
+        }
+
+        // ================================================================== data tick (1 s)
+
+        void DataTick()
+        {
+            dataTicks++;
+            IslandTheme resolved = ThemeCatalog.Resolve(prefs.ThemeId);
+            if (resolved.Id != theme.Id)
+            {
+                bool autoSwitch = prefs.ThemeId == "auto" && primed;
+                ApplyTheme();
+                if (autoSwitch) Enqueue(new Toast(ToastKind.Theme, ThemeCatalog.Greeting(theme), theme.Name + " theme is on", ""));
+            }
+
+            sys.Sample();
+            if (dataTicks % 15 == 0) AudioMeter.Reset();   // follow default-speaker changes (headphones etc.)
+
+            // media
+            MediaSnapshot m = monitor.Media;
+            if (!ReferenceEquals(m, media))
+            {
+                if (m.Art != null && !ReferenceEquals(m.Art, shownArt))
+                {
+                    Bitmap old = shownArt;
+                    shownArt = m.Art;
+                    if (old != null) old.Dispose();
+                }
+                media = m;
+                string key = m.HasMedia ? m.TrackKey : "";
+                if (key != lastTrackKey)
+                {
+                    if (primed && key.Length > 0 && prefs.ShowTitle && m.FromSystemSession && m.IsPlaying)
+                        Enqueue(new Toast(ToastKind.Music, m.Title, JoinNonEmpty(m.Artist, m.Source), ""));
+                    lastTrackKey = key;
+                }
+            }
+
+            // play state fallback from the speaker level (only when Windows didn't tell us)
+            if (!media.HasPlaybackState)
+            {
+                float peak = AudioMeter.GetPeak();
+                if (peak >= 0f)
+                {
+                    if (peak > 0.002f) { silentTicks = 0; peakPlaying = true; }
+                    else if (++silentTicks >= 3) peakPlaying = false;
+                }
+            }
+
+            // camera / microphone
+            PrivacySnapshot p = prefs.PrivacyIndicator ? monitor.Privacy : PrivacySnapshot.None;
+            if (primed)
+            {
+                if (p.Camera && !privacy.Camera) Enqueue(new Toast(ToastKind.Camera, "Camera is on", p.CameraApp + " is using your camera", ""));
+                if (p.Microphone && !privacy.Microphone) Enqueue(new Toast(ToastKind.Microphone, "Microphone is on", p.MicrophoneApp + " is using your microphone", ""));
+            }
+            privacy = p;
+
+            // battery
+            if (sys.Battery >= 0)
+            {
+                if (primed && lastBattery >= 0 && sys.Charging != lastCharging)
+                {
+                    if (sys.Charging) Enqueue(new Toast(ToastKind.Charging, "Charging", "Power connected", sys.Battery + "%"));
+                    else Enqueue(new Toast(ToastKind.Unplugged, "On battery", "Power disconnected", sys.Battery + "%"));
+                }
+                if (sys.Charging || sys.Battery > 25) { warned20 = false; warned10 = false; }
+                if (primed && !sys.Charging)
+                {
+                    if (sys.Battery <= 10 && !warned10) { warned10 = true; warned20 = true; Enqueue(new Toast(ToastKind.BatteryLow, "Battery very low", "Plug in now", sys.Battery + "%")); }
+                    else if (sys.Battery <= 20 && !warned20) { warned20 = true; Enqueue(new Toast(ToastKind.BatteryLow, "Battery low", "Plug in soon", sys.Battery + "%")); }
+                }
+                lastCharging = sys.Charging;
+            }
+            lastBattery = sys.Battery;
+
+            // focus timer
+            if (focusActive && DateTime.Now >= focusEnd)
+            {
+                int mins = (int)Math.Round((focusEnd - focusStart).TotalMinutes);
+                focusActive = false;
+                ForceToast(new Toast(ToastKind.Focus, "Focus session complete", mins + " minutes \u2022 time for a break", ""));
+                try { SystemSounds.Asterisk.Play(); } catch { }
+            }
+
+            // toast expiry
+            if (toast != null && toastSpring.Target > 0f && DateTime.UtcNow >= toastUntil) { toastSpring.Target = 0f; }
+
+            // auto-hide over full-screen apps (games, videos, presentations)
+            bool fs = prefs.HideInFullscreen && SystemMonitor.ForegroundIsFullscreen(Handle, screen);
+            if (fs != autoHidden) { autoHidden = fs; ApplyVisibility(); }
+
+            if (EffectiveVisible && dataTicks % 5 == 0 && IsHandleCreated)
+                Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+
+            primed = true;
+            RequestFrame();
+        }
+
+        static string JoinNonEmpty(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a)) return b ?? "";
+            if (string.IsNullOrEmpty(b)) return a;
+            return a + " \u2022 " + b;
+        }
+
+        // ================================================================== alerts (live activities)
+
+        void Enqueue(Toast t)
+        {
+            if (!prefs.LiveAlerts || !EffectiveVisible) return;
+            if (expanded) return;   // the expanded card already shows everything
+            if (toastQueue.Count >= 3) toastQueue.Dequeue();
+            toastQueue.Enqueue(t);
+            if (toast == null) ShowNextToast();
+        }
+
+        /// <summary>For alerts the user asked for (focus timer): shown even if live alerts are off.</summary>
+        void ForceToast(Toast t)
+        {
+            if (!EffectiveVisible) return;
+            if (expanded) { expanded = false; expandSpring.Target = 0f; }
+            toastQueue.Clear();
+            toastQueue.Enqueue(t);
+            if (toast == null) ShowNextToast(); else toastSpring.Target = 0f;
+        }
+
+        void ShowNextToast()
+        {
+            if (toastQueue.Count == 0 || expanded) return;
+            toast = toastQueue.Dequeue();
+            toastUntil = DateTime.UtcNow.AddSeconds(3.8);
+            toastSpring.Target = 1f;
+            RequestFrame();
+        }
+
+        // ================================================================== input
+
+        void OnMouseDownIsland(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            dragging = true; dragMoved = false;
+            dragStartCursor = Cursor.Position;
+            float px, py;
+            WindowRect(out px, out py);
+            dragStartCenterX = px + CurW() * scale / 2f;
+            dragStartPillTop = py;
+        }
+
+        void OnMouseMoveIsland(object sender, MouseEventArgs e)
+        {
+            if (dragging)
+            {
+                Point c = Cursor.Position;
+                int dx = c.X - dragStartCursor.X, dy = c.Y - dragStartCursor.Y;
+                if (!dragMoved && (Math.Abs(dx) > 4 || Math.Abs(dy) > 4)) dragMoved = true;
+                if (dragMoved)
+                {
+                    Screen s = Screen.FromPoint(c);
+                    if (s.DeviceName != screen.DeviceName) { screen = s; work = s.WorkingArea; scale = Native.ScaleAt(c); }
+                    float h = CurH() * scale;
+                    float top = dragStartPillTop + dy;
+                    anchorX = dragStartCenterX + dx;
+                    anchorBottom = top + h / 2f > work.Top + work.Height / 2f;
+                    anchorY = anchorBottom ? top + h : top;
+                    RequestFrame();
+                }
+                return;
+            }
+            int hb = IslandRenderer.HitTest(BuildState(), ToLogical(e.Location));
+            if (hb != hoverBtn) { hoverBtn = hb; RequestFrame(); }
+        }
+
+        void OnMouseUpIsland(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left || !dragging) return;
+            dragging = false;
+            if (dragMoved)
+            {
+                prefs.Position = "custom";
+                prefs.Monitor = screen.Primary ? "" : screen.DeviceName;
+                prefs.CustomX = Gfx.Clamp01((anchorX - work.Left) / Math.Max(1f, work.Width));
+                prefs.CustomY = Gfx.Clamp01((anchorY - work.Top) / Math.Max(1f, work.Height));
+                if (anchorBottom && prefs.CustomY <= 0.5f) prefs.CustomY = 0.51f;
+                if (!anchorBottom && prefs.CustomY > 0.5f) prefs.CustomY = 0.5f;
+                prefs.Save();
+                UpdatePlacement();
+                if (settings != null && !settings.IsDisposed) settings.SyncFromPrefs();
+                return;
+            }
+            int btn = IslandRenderer.HitTest(BuildState(), ToLogical(e.Location));
+            switch (btn)
+            {
+                case Btn.Prev: MediaCommand(0); break;
+                case Btn.Play: MediaCommand(1); break;
+                case Btn.Next: MediaCommand(2); break;
+                case Btn.Eye: SetTitleVisible(!prefs.ShowTitle); break;
+                case Btn.Gear: OpenSettings(); break;
+                case Btn.Focus: ToggleFocus(25); break;
+                default: ToggleExpand(); break;
+            }
+        }
+
+        void MediaCommand(int cmd)
+        {
+            if (cmd == 1)
+            {
+                manualPlaying = !IsPlaying;
+                manualPlayUntil = DateTime.UtcNow.AddSeconds(1.8);
+                silentTicks = manualPlaying ? 0 : 3;
+            }
+            if (!monitor.SendCommand(cmd))
+            {
+                BackgroundMonitor.SendMediaKey(cmd);
+                monitor.PollNow();
+            }
+            RequestFrame();
+        }
+
+        void ToggleExpand()
+        {
+            expanded = !expanded;
+            expandSpring.Target = expanded ? 1f : 0f;
+            if (expanded) { toastSpring.Target = 0f; toastQueue.Clear(); }
+            RequestFrame();
+        }
+
+        void ToggleFocus(int minutes)
+        {
+            if (focusActive) { StopFocus(); return; }
+            StartFocus(minutes);
+        }
+
+        void StartFocus(int minutes)
+        {
+            focusActive = true;
+            focusStart = DateTime.Now;
+            focusEnd = focusStart.AddMinutes(minutes);
+            if (!expanded) ForceToast(new Toast(ToastKind.Focus, "Focus started", minutes + " minutes \u2022 Ctrl+Alt+F to stop", ""));
+            RequestFrame();
+        }
+
+        void StopFocus()
+        {
+            focusActive = false;
+            RequestFrame();
+        }
+
+        // ================================================================== visibility, theme, settings
+
+        void SetUserShown(bool show)
+        {
+            userShown = show;
+            ApplyVisibility();
+        }
+
+        void ApplyVisibility()
+        {
+            if (EffectiveVisible) { if (!Visible) Show(); RequestFrame(); }
+            else { frameTimer.Stop(); if (Visible) Hide(); }
+            UpdateMenuText();
+        }
+
+        void SetTitleVisible(bool visible)
+        {
+            prefs.ShowTitle = visible;
+            prefs.Save();
+            UpdateMenuText();
+            if (settings != null && !settings.IsDisposed) settings.SyncFromPrefs();
+            RequestFrame();
+        }
+
+        void ApplyTheme()
+        {
+            theme = ThemeCatalog.Resolve(prefs.ThemeId);
+            Icon old = tray.Icon;
+            tray.Icon = MakeTrayIcon(theme.Accent1);
+            if (old != null) old.Dispose();
+        }
+
+        /// <summary>Called by the Settings dialog after any change.</summary>
+        void ApplyPrefs()
+        {
+            ApplyTheme();
+            monitor.PrivacyEnabled = prefs.PrivacyIndicator;
+            if (!prefs.PrivacyIndicator) privacy = PrivacySnapshot.None;
+            UpdatePlacement();
+            UpdateMenuText();
+            RequestFrame();
+        }
+
+        void ResetPosition()
+        {
+            prefs.Position = "top-center";
+            prefs.Monitor = "";
+            prefs.Save();
+            UpdatePlacement();
+            if (!userShown) SetUserShown(true);
+            if (settings != null && !settings.IsDisposed) settings.SyncFromPrefs();
+            RequestFrame();
+        }
+
+        void OpenSettings()
+        {
+            if (settings != null && !settings.IsDisposed) { settings.Activate(); return; }
+            IntPtr prev = Native.EnterSystemAwareThread();
+            try
+            {
+                settings = new SettingsForm(prefs, ApplyPrefs);
+                settings.Show();
+            }
+            finally { Native.RestoreThreadDpi(prev); }
+        }
+
+        void OnDisplayChanged(object sender, EventArgs e)
+        {
+            if (InvokeRequired) { BeginInvoke(new MethodInvoker(delegate { OnDisplayChanged(sender, e); })); return; }
+            UpdatePlacement();
+            RequestFrame();
+        }
+
+        void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode != PowerModes.Resume) return;
+            if (InvokeRequired) { BeginInvoke(new MethodInvoker(delegate { OnPowerModeChanged(sender, e); })); return; }
+            AudioMeter.Reset();
+            UpdatePlacement();
+            RequestFrame();
+        }
+
+        // ================================================================== menu & tray
+
+        void BuildMenu()
+        {
+            menu = new ContextMenuStrip();
+            menu.Renderer = new ToolStripProfessionalRenderer(new DarkMenuColors());
+            menu.ForeColor = Color.FromArgb(240, 242, 248);
+            menu.ShowImageMargin = false;
+
+            miExpand = new ToolStripMenuItem("Expand", null, delegate { if (!userShown) SetUserShown(true); ToggleExpand(); });
+            miExpand.ShortcutKeyDisplayString = "Ctrl+Alt+E";
+            menu.Items.Add(miExpand);
+
+            miFocus = new ToolStripMenuItem("Focus timer");
+            foreach (int mins in new int[] { 15, 25, 45, 60 })
+            {
+                int m = mins;
+                ToolStripMenuItem it = new ToolStripMenuItem(m + " minutes", null, delegate { if (focusActive) StopFocus(); StartFocus(m); });
+                it.ForeColor = menu.ForeColor;
+                miFocus.DropDownItems.Add(it);
+            }
+            ToolStripMenuItem stop = new ToolStripMenuItem("Stop focus", null, delegate { StopFocus(); });
+            stop.ForeColor = menu.ForeColor;
+            miFocus.DropDownItems.Add(stop);
+            ((ToolStripDropDownMenu)miFocus.DropDown).ShowImageMargin = false;
+            miFocus.DropDown.Renderer = menu.Renderer;
+            menu.Items.Add(miFocus);
+
+            miTitle = new ToolStripMenuItem("Hide title", null, delegate { SetTitleVisible(!prefs.ShowTitle); });
+            miTitle.ShortcutKeyDisplayString = "Ctrl+Alt+T";
+            menu.Items.Add(miTitle);
+
+            menu.Items.Add(new ToolStripMenuItem("Settings && themes...", null, delegate { OpenSettings(); }));
+            menu.Items.Add(new ToolStripMenuItem("Reset position", null, delegate { ResetPosition(); }));
+
+            miShow = new ToolStripMenuItem("Hide WinIsland", null, delegate { SetUserShown(!userShown); });
+            miShow.ShortcutKeyDisplayString = "Ctrl+Alt+I";
+            menu.Items.Add(miShow);
+
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(new ToolStripMenuItem("About WinIsland", null, delegate { ShowAbout(); }));
+            menu.Items.Add(new ToolStripMenuItem("Quit", null, delegate { QuitApp(); }));
+
+            menu.Opening += delegate { UpdateMenuText(); };
+        }
+
+        void UpdateMenuText()
+        {
+            if (miExpand == null) return;
+            miExpand.Text = expanded ? "Collapse" : "Expand";
+            miTitle.Text = prefs.ShowTitle ? "Hide title" : "Show title";
+            miShow.Text = userShown ? "Hide WinIsland" : "Show WinIsland";
+            miFocus.Text = focusActive ? "Focus timer (running)" : "Focus timer";
+        }
+
+        void ShowAbout()
+        {
+            string media = monitor.SystemMediaAvailable ? "Windows media session (album art, progress, controls)" : "Window titles (this Windows version has no media-session API)";
+            MessageBox.Show(
+                AppInfo.Name + " " + AppInfo.Version + "\n\n" +
+                "A live-activity island for Windows 10/11.\n\n" +
+                "Now-playing source: " + media + "\n" +
+                "Settings: " + AppPrefs.Folder + "\n\n" +
+                "100% offline. No telemetry. No admin rights.\n" +
+                "MIT License.",
+                "About " + AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        void QuitApp()
+        {
+            frameTimer.Stop();
+            dataTimer.Stop();
+            if (settings != null && !settings.IsDisposed) settings.Close();
+            Application.Exit();
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            try
+            {
+                Native.UnregisterHotKey(Handle, HK_VISIBLE); Native.UnregisterHotKey(Handle, HK_TITLE);
+                Native.UnregisterHotKey(Handle, HK_EXPAND); Native.UnregisterHotKey(Handle, HK_FOCUS);
+            }
+            catch { }
+            if (tray != null) { tray.Visible = false; tray.Dispose(); }
+            monitor.Dispose();
+            surface.Dispose();
+            base.OnFormClosed(e);
+        }
+
+        static Icon MakeTrayIcon(Color accent)
+        {
+            int sz = Math.Max(16, (int)Math.Round(16 * Native.SystemScale));
+            using (Bitmap bmp = new Bitmap(sz, sz))
+            {
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    g.Clear(Color.Transparent);
+                    float s = sz / 16f;
+                    Gfx.FillRound(g, Color.FromArgb(255, 14, 16, 22), 0.5f * s, 4f * s, 15f * s, 8f * s, 4f * s);
+                    using (Pen p = new Pen(Color.FromArgb(150, 255, 255, 255), Math.Max(1f, 0.8f * s)))
+                    using (System.Drawing.Drawing2D.GraphicsPath gp = Gfx.RoundRect(0.5f * s, 4f * s, 15f * s, 8f * s, 4f * s)) g.DrawPath(p, gp);
+                    Gfx.FillCircle(g, accent, 4.6f * s, 8f * s, 2f * s);
+                    Gfx.FillRound(g, Color.FromArgb(220, 255, 255, 255), 8f * s, 7f * s, 4.5f * s, 2f * s, 1f * s);
+                }
+                return Native.IconFromBitmap(bmp);
+            }
+        }
+
+        sealed class DarkMenuColors : ProfessionalColorTable
+        {
+            public override Color ToolStripDropDownBackground { get { return Color.FromArgb(24, 26, 32); } }
+            public override Color MenuBorder { get { return Color.FromArgb(56, 60, 72); } }
+            public override Color MenuItemSelected { get { return Color.FromArgb(46, 50, 62); } }
+            public override Color MenuItemBorder { get { return Color.FromArgb(60, 66, 80); } }
+            public override Color MenuItemSelectedGradientBegin { get { return Color.FromArgb(46, 50, 62); } }
+            public override Color MenuItemSelectedGradientEnd { get { return Color.FromArgb(46, 50, 62); } }
+            public override Color MenuItemPressedGradientBegin { get { return Color.FromArgb(36, 40, 50); } }
+            public override Color MenuItemPressedGradientEnd { get { return Color.FromArgb(36, 40, 50); } }
+            public override Color ImageMarginGradientBegin { get { return Color.FromArgb(24, 26, 32); } }
+            public override Color ImageMarginGradientMiddle { get { return Color.FromArgb(24, 26, 32); } }
+            public override Color ImageMarginGradientEnd { get { return Color.FromArgb(24, 26, 32); } }
+            public override Color SeparatorDark { get { return Color.FromArgb(56, 60, 72); } }
+            public override Color SeparatorLight { get { return Color.FromArgb(24, 26, 32); } }
+        }
+    }
+}

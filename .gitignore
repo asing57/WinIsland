@@ -1,9 +1,10 @@
-# Compiled binary (build locally with build.bat or attach via GitHub Releases)
+# Build output (build locally with build.bat, or attach to a GitHub Release)
+WinIsland.exe
 DynamicIsland.exe
 *.pdb
 *.log
 
-# Windows / Editor clutter
+# Windows / editor clutter
 Thumbs.db
 Desktop.ini
 .vs/
