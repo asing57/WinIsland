@@ -1160,6 +1160,7 @@ namespace WinIsland
         Meeting[] testMeetings;
 
         internal Rectangle TestWindowRect { get { float x, y; return WindowRect(out x, out y); } }
+        internal RectangleF TestPillRect { get { float x, y; WindowRect(out x, out y); return new RectangleF(x, y, CurW() * scale, CurH() * scale); } }
         internal bool TestExpanded { get { return expanded && ExpandT > 0.9f; } }
         internal ToastKind TestToastKind { get { return toast != null ? toast.Kind : (ToastKind)(-1); } }
         internal bool TestJoinVisible { get { return !IslandRenderer.BtnRect(BuildState(), Btn.Join).IsEmpty; } }

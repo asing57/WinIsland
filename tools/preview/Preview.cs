@@ -1,6 +1,6 @@
 // Renders WinIsland states to PNG using the real renderer (src/IslandRenderer.cs).
 // Used to produce docs/ images and to check the UI on machines without Windows.
-// Build (Mono):  mcs -langversion:5 -r:System.Drawing.dll -r:System.Windows.Forms.dll -out:preview.exe tools/preview/Preview.cs src/Theme.cs src/Models.cs src/Gfx.cs src/IslandRenderer.cs src/Prefs.cs
+// Build (Mono):  mcs -langversion:5 -r:System.Drawing.dll -r:System.Windows.Forms.dll -main:WinIsland.Preview -out:preview.exe tools/preview/Preview.cs src/*.cs
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -191,9 +191,22 @@ namespace WinIsland
             IslandState e3 = Base("day", EW, EH, ER); e3.CollapsedAlpha = 0; e3.ExpandedAlpha = 1; e3.Charging = true; e3.FocusActive = true; e3.FocusLeft = TimeSpan.FromMinutes(12); e3.FocusProgress = 0.5f;
             Render(Path.Combine(outDir, "expanded-day.png"), sc, 520, 262, Color.FromArgb(120, 170, 220), Color.FromArgb(230, 200, 160), e3);
 
-            // 4. All themes, collapsed
+            // 4. Meeting companion and calls
+            Meeting mt = new Meeting(); mt.Subject = "Design review"; mt.Start = new DateTime(2026, 3, 2, 10, 30, 0); mt.End = mt.Start.AddMinutes(30);
+            mt.JoinUrl = "https://teams.microsoft.com/l/meetup-join/example";
+            IslandState m1 = Base("night", CW, CH, CR); m1.Now = mt.Start.AddMinutes(-4); m1.Meeting = mt; m1.MeetingWhen = "in 4 min"; m1.MeetingOnPill = true;
+            IslandState m2 = Base("evening", TW, TH, TR); m2.CollapsedAlpha = 0; m2.ToastAlpha = 1; m2.Toast = new Toast(ToastKind.Meeting, "Design review", "Starts in 5 min \u2022 click to join", "");
+            IslandState m3 = Base("ocean", CW, CH, CR); m3.CallActive = true; m3.MicMuted = true; m3.MicKnown = true; m3.CallElapsed = TimeSpan.FromSeconds(754); m3.CallApp = "Teams";
+            m3.Privacy = new PrivacySnapshot(); m3.Privacy.Microphone = true; m3.Privacy.MicrophoneApp = "Teams";
+            IslandState m4 = Base("night", TW, TH, TR); m4.CollapsedAlpha = 0; m4.ToastAlpha = 1; m4.Toast = new Toast(ToastKind.MicMuted, "You're muted", "Click the mic or press Ctrl+Alt+M to unmute", "");
+            Render(Path.Combine(outDir, "meetings.png"), sc, 520, 350, desk1, desk2, m1, m2, m3, m4);
+            IslandState m5 = Base("night", EW, EH, ER); m5.CollapsedAlpha = 0; m5.ExpandedAlpha = 1; m5.Now = mt.Start.AddMinutes(-4);
+            m5.Meeting = mt; m5.MeetingWhen = "in 4 min"; m5.MeetingOnPill = true; m5.MicKnown = true; m5.HoverBtn = Btn.Join;
+            Render(Path.Combine(outDir, "expanded-meeting.png"), sc, 520, 262, desk1, desk2, m5);
+
+            // 5. All themes, collapsed
             List<IslandState> all = new List<IslandState>();
-            foreach (IslandTheme th in ThemeCatalog.All) { if (th.Id == "auto") continue; IslandState s = Base(th.Id, CW, CH, CR); s.Media = Song(art); s.IsPlaying = true; s.Level = 0.5f; all.Add(s); }
+            foreach (IslandTheme th in ThemeCatalog.All) { if (th.Id == "auto" || th.Group == "hidden") continue; IslandState s = Base(th.Id, CW, CH, CR); s.Media = Song(art); s.IsPlaying = true; s.Level = 0.5f; all.Add(s); }
             Render(Path.Combine(outDir, "themes.png"), sc, 520, 26 + all.Count * 68, desk1, desk2, all.ToArray());
         }
     }

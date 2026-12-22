@@ -42,7 +42,7 @@ namespace WinIsland
             outDir = string.IsNullOrEmpty(folder) ? Path.Combine(Path.GetTempPath(), "WinIsland-selftest") : folder;
             Directory.CreateDirectory(outDir);
             report.AppendLine(AppInfo.Name + " " + AppInfo.Version + " self-test, " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
-            report.AppendLine("Windows " + Environment.OSVersion.Version + ", " + (Environment.Is64BitProcess ? "64" : "32") + "-bit, .NET " + Environment.Version +
+            report.AppendLine(WindowsVersion() + ", " + (Environment.Is64BitProcess ? "64" : "32") + "-bit, .NET " + Environment.Version +
                 ", " + Environment.ProcessorCount + " CPUs, scale " + Native.SystemScale.ToString("0.00", CultureInfo.InvariantCulture));
             report.AppendLine();
 
@@ -214,9 +214,11 @@ namespace WinIsland
                 int ex = Native.GetWindowLong(f.Handle, -20);
                 if ((ex & Native.WS_EX_LAYERED) != 0 && (ex & Native.WS_EX_TOPMOST) != 0 && (ex & Native.WS_EX_NOACTIVATE) != 0) Pass("Window style", "layered, topmost, never steals focus");
                 else Fail("Window style", "ex-style 0x" + ex.ToString("X"));
-                int cx = r.X + r.Width / 2, mid = work.X + work.Width / 2;
-                if (Math.Abs(cx - mid) <= 3 && r.Top >= work.Top - 2 && r.Top < work.Top + 40) Pass("Placement", "top centre of the primary display");
-                else Fail("Placement", "centre x " + cx + " vs " + mid + ", top " + r.Top + " vs work top " + work.Top);
+                // The window includes a soft-shadow margin around the pill; check the pill itself.
+                RectangleF pill = f.TestPillRect;
+                float cx = pill.X + pill.Width / 2f, mid = work.X + work.Width / 2f;
+                if (Math.Abs(cx - mid) <= 3 && pill.Top >= work.Top && pill.Top < work.Top + 40) Pass("Placement", "top centre of the primary display, " + (int)(pill.Top - work.Top) + " px below the top edge");
+                else Fail("Placement", "pill centre x " + cx + " vs " + mid + ", pill top " + pill.Top + " vs work top " + work.Top);
                 Shot(f, "e2e-1-collapsed.png");
             });
             at(3.0, delegate { f.TestAction("expand"); });
@@ -262,11 +264,7 @@ namespace WinIsland
                     Pass("Settings window", "opened");
                     try
                     {
-                        using (Bitmap b = new Bitmap(s.Width, s.Height))
-                        {
-                            using (Graphics g = Graphics.FromImage(b)) g.CopyFromScreen(s.Location, Point.Empty, s.Size, CopyPixelOperation.SourceCopy | CopyPixelOperation.CaptureBlt);
-                            b.Save(Path.Combine(outDir, "e2e-6-settings.png"), ImageFormat.Png);
-                        }
+                        ScreenGrab(s.Bounds, Path.Combine(outDir, "e2e-6-settings.png"));
                     }
                     catch (Exception ex) { Info("Settings screenshot", ex.Message); }
                     s.Close();
@@ -326,6 +324,46 @@ namespace WinIsland
             catch { return ""; }
         }
 
+        [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+        static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, int rop);
+
+        /// <summary>Copies a screen area, including layered (per-pixel alpha) windows such as the island.</summary>
+        static void ScreenGrab(Rectangle r, string path)
+        {
+            const int SRCCOPY = 0x00CC0020, CAPTUREBLT = 0x40000000;
+            using (Bitmap b = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppRgb))
+            {
+                using (Graphics g = Graphics.FromImage(b))
+                {
+                    IntPtr dst = g.GetHdc();
+                    IntPtr src = Native.GetDC(IntPtr.Zero);
+                    try { BitBlt(dst, 0, 0, r.Width, r.Height, src, r.X, r.Y, SRCCOPY | CAPTUREBLT); }
+                    finally { Native.ReleaseDC(IntPtr.Zero, src); g.ReleaseHdc(dst); }
+                }
+                b.Save(path, ImageFormat.Png);
+            }
+        }
+
+        static string WindowsVersion()
+        {
+            try
+            {
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                {
+                    if (k != null)
+                    {
+                        string build = Convert.ToString(k.GetValue("CurrentBuild", ""));
+                        int b; int.TryParse(build, out b);
+                        string name = Convert.ToString(k.GetValue("ProductName", "Windows"));
+                        if (b >= 22000) name = name.Replace("Windows 10", "Windows 11");   // ProductName still says 10 on 11
+                        return name + " " + Convert.ToString(k.GetValue("DisplayVersion", "")) + " (build " + build + ")";
+                    }
+                }
+            }
+            catch { }
+            return "Windows " + Environment.OSVersion.Version;
+        }
+
         static void Shot(IslandForm f, string name)
         {
             try
@@ -335,11 +373,7 @@ namespace WinIsland
                 Rectangle scr = Screen.PrimaryScreen.Bounds;
                 r.Intersect(scr);
                 if (r.Width <= 0 || r.Height <= 0) return;
-                using (Bitmap b = new Bitmap(r.Width, r.Height))
-                {
-                    using (Graphics g = Graphics.FromImage(b)) g.CopyFromScreen(r.Location, Point.Empty, r.Size, CopyPixelOperation.SourceCopy | CopyPixelOperation.CaptureBlt);
-                    b.Save(Path.Combine(outDir, name), ImageFormat.Png);
-                }
+                ScreenGrab(r, Path.Combine(outDir, name));
             }
             catch (Exception ex) { Info("Screenshot " + name, ex.Message); }
         }
