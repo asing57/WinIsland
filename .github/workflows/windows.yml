@@ -40,6 +40,7 @@ jobs:
           if exist "%DEST%" ( echo FAIL: program folder left behind & exit /b 1 )
           echo PASS: uninstall removed everything
           echo ::notice title=Installer::install and uninstall round trip passed
+          exit /b 0
 
       - name: Summary
         if: always()
