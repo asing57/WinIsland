@@ -13,7 +13,7 @@ if not exist "WinIsland.exe" (
 
 set "DEST=%LOCALAPPDATA%\Programs\WinIsland"
 taskkill /im WinIsland.exe >nul 2>&1
-timeout /t 1 /nobreak >nul
+ping -n 2 127.0.0.1 >nul
 taskkill /f /im WinIsland.exe >nul 2>&1
 if not exist "%DEST%" mkdir "%DEST%"
 copy /y "WinIsland.exe" "%DEST%\WinIsland.exe" >nul || goto :fail

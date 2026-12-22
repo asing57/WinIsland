@@ -7,7 +7,7 @@ if /i "%~1"=="/quiet" set "QUIET=1"
 set "DEST=%LOCALAPPDATA%\Programs\WinIsland"
 
 taskkill /im WinIsland.exe >nul 2>&1
-timeout /t 1 /nobreak >nul
+ping -n 2 127.0.0.1 >nul
 taskkill /f /im WinIsland.exe >nul 2>&1
 if exist "%DEST%\WinIsland.exe" "%DEST%\WinIsland.exe" --unregister
 
@@ -20,5 +20,5 @@ if defined WIPE if exist "%APPDATA%\WinIsland" rd /s /q "%APPDATA%\WinIsland"
 
 if not defined QUIET echo WinIsland has been removed.
 rem Delete the program folder after this script has exited (it lives inside it).
-start "" /b cmd /c "timeout /t 2 /nobreak >nul & rd /s /q "%DEST%""
+start "" /b cmd /c "ping -n 3 127.0.0.1 >nul & rd /s /q "%DEST%""
 exit /b 0

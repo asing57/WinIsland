@@ -20,6 +20,27 @@ jobs:
         shell: cmd
         run: test.bat /nopause
 
+      - name: Install and uninstall round trip
+        shell: cmd
+        run: |
+          call install.bat /quiet || exit /b 1
+          ping -n 4 127.0.0.1 >nul
+          set "DEST=%LOCALAPPDATA%\Programs\WinIsland"
+          set "LNK=%APPDATA%\Microsoft\Windows\Start Menu\Programs\WinIsland.lnk"
+          if not exist "%DEST%\WinIsland.exe" ( echo FAIL: exe not installed & exit /b 1 )
+          if not exist "%LNK%" ( echo FAIL: Start menu shortcut missing & exit /b 1 )
+          reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\WinIsland" /v UninstallString || ( echo FAIL: Apps entry missing & exit /b 1 )
+          tasklist /fi "imagename eq WinIsland.exe" | find /i "WinIsland.exe" || ( echo FAIL: not running after install & exit /b 1 )
+          echo PASS: installed, registered and running
+          call "%DEST%\uninstall.bat" /quiet
+          ping -n 6 127.0.0.1 >nul
+          tasklist /fi "imagename eq WinIsland.exe" | find /i "WinIsland.exe" && ( echo FAIL: still running & exit /b 1 )
+          reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\WinIsland" >nul 2>&1 && ( echo FAIL: Apps entry left behind & exit /b 1 )
+          if exist "%LNK%" ( echo FAIL: shortcut left behind & exit /b 1 )
+          if exist "%DEST%" ( echo FAIL: program folder left behind & exit /b 1 )
+          echo PASS: uninstall removed everything
+          echo ::notice title=Installer::install and uninstall round trip passed
+
       - name: Summary
         if: always()
         shell: bash
