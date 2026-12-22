@@ -11,7 +11,7 @@ if not exist "%CSC%" (
     echo [ERROR] The built-in Windows C# compiler was not found:
     echo         %CSC%
     echo         Turn on ".NET Framework 4.8" in "Turn Windows features on or off" and try again.
-    pause
+    if /i not "%~1"=="/nopause" pause
     exit /b 1
 )
 
@@ -28,11 +28,11 @@ echo Building WinIsland.exe ...
 if errorlevel 1 (
     echo.
     echo [ERROR] Build failed. Please copy the messages above when reporting the problem.
-    pause
+    if /i not "%~1"=="/nopause" pause
     exit /b 1
 )
 
 echo.
 echo [OK] WinIsland.exe built successfully.
-echo      Double-click start.bat to launch it.
-pause
+echo      Double-click start.bat to launch it, or install.bat to install it.
+if /i not "%~1"=="/nopause" pause

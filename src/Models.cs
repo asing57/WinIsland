@@ -7,7 +7,7 @@ namespace WinIsland
     static class AppInfo
     {
         public const string Name = "WinIsland";
-        public const string Version = "2.0.0";
+        public const string Version = "2.1.0";
     }
 
     /// <summary>What is playing right now. Immutable once published by the background monitor.</summary>
@@ -53,7 +53,7 @@ namespace WinIsland
         public bool Any { get { return Camera || Microphone; } }
     }
 
-    enum ToastKind { Info, Charging, Unplugged, BatteryLow, Camera, Microphone, Music, Focus, Theme }
+    enum ToastKind { Info, Charging, Unplugged, BatteryLow, Camera, Microphone, Music, Focus, Theme, Meeting, MicMuted, MicLive, Clipboard, Welcome }
 
     /// <summary>A short "live activity" the island morphs into for a few seconds.</summary>
     sealed class Toast
@@ -69,8 +69,8 @@ namespace WinIsland
     /// <summary>Hit-test ids for the expanded card's buttons.</summary>
     static class Btn
     {
-        public const int None = -1, Prev = 0, Play = 1, Next = 2, Eye = 3, Gear = 4, Focus = 5;
-        public const int Count = 6;
+        public const int None = -1, Prev = 0, Play = 1, Next = 2, Eye = 3, Gear = 4, Focus = 5, Mic = 6, Join = 7;
+        public const int Count = 8;
     }
 
     /// <summary>Everything the renderer needs to draw one frame. Coordinates are logical (96-DPI) pixels.</summary>
@@ -103,6 +103,15 @@ namespace WinIsland
         public bool FocusActive;
         public TimeSpan FocusLeft;
         public float FocusProgress;       // 0..1 elapsed
+
+        // meeting companion
+        public Meeting Meeting;           // in progress or next today (null = none / reminders off)
+        public string MeetingWhen = "";   // "in 4 min"
+        public bool MeetingOnPill;        // close enough to show on the collapsed pill
+        public bool MicKnown, MicMuted;   // default microphone state
+        public bool CallActive;           // an app is using the microphone
+        public TimeSpan CallElapsed;
+        public string CallApp = "";
 
         public int HoverBtn = Btn.None;
         public bool Hovered;

@@ -32,7 +32,8 @@ namespace WinIsland
         public const int HTTRANSPARENT = -1;
         public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         public const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010;
-        public const uint MOD_ALT = 0x0001, MOD_CONTROL = 0x0002, MOD_NOREPEAT = 0x4000;
+        public const uint MOD_ALT = 0x0001, MOD_CONTROL = 0x0002, MOD_SHIFT = 0x0004, MOD_NOREPEAT = 0x4000;
+        public const int WM_CLIPBOARDUPDATE = 0x031D;
         public const int ULW_ALPHA = 0x02;
         public const byte AC_SRC_OVER = 0x00, AC_SRC_ALPHA = 0x01;
 
@@ -64,6 +65,11 @@ namespace WinIsland
         [DllImport("user32.dll")] public static extern IntPtr GetShellWindow();
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] public static extern int GetWindowLong(IntPtr hWnd, int index);
         [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hWnd);
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool AddClipboardFormatListener(IntPtr hWnd);
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool RemoveClipboardFormatListener(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool IsClipboardFormatAvailable(uint format);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint RegisterClipboardFormat(string name);
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool LockWorkStation();
         public const int GWL_STYLE = -16, WS_CAPTION = 0x00C00000;
         [DllImport("user32.dll")] public static extern IntPtr GetDesktopWindow();
 

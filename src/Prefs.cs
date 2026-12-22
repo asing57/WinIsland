@@ -14,6 +14,11 @@ namespace WinIsland
         public bool PrivacyIndicator = true;
         public bool HideInFullscreen = true;
         public bool PowerSaver = true;           // fewer animation frames on battery
+        public bool MeetingReminders = true;     // Outlook meetings: countdown, alerts, Join button
+        public bool ClipboardAlerts = false;     // "Copied" alerts (off by default)
+        public bool AutoCollapse = true;         // the expanded card closes itself after a few seconds
+        public string HotkeyMods = "ctrl+alt";   // see Hotkeys.Keys
+        public bool FirstRunDone = false;        // the welcome hint was shown
         public int OpacityPct = 100;
         public string Position = "top-center";   // top-center | top-left | top-right | bottom-center | custom
         public string Monitor = "";              // Screen.DeviceName, "" = primary
@@ -23,9 +28,12 @@ namespace WinIsland
 
         private System.Windows.Forms.Timer saveTimer;
 
+        /// <summary>Tests point this at a temporary folder so they never touch the real settings.</summary>
+        internal static string FolderOverride = null;
+
         public static string Folder
         {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), AppInfo.Name); }
+            get { if (!string.IsNullOrEmpty(FolderOverride)) return FolderOverride; return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), AppInfo.Name); }
         }
 
         static string PrefPath { get { return Path.Combine(Folder, "settings.ini"); } }
@@ -34,9 +42,11 @@ namespace WinIsland
         {
             AppPrefs d = new AppPrefs();
             ThemeId = d.ThemeId; ShowTitle = d.ShowTitle; LiveAlerts = d.LiveAlerts; PrivacyIndicator = d.PrivacyIndicator;
-            HideInFullscreen = d.HideInFullscreen; PowerSaver = d.PowerSaver; OpacityPct = d.OpacityPct; Position = d.Position; Monitor = d.Monitor;
+            HideInFullscreen = d.HideInFullscreen; PowerSaver = d.PowerSaver;
+            MeetingReminders = d.MeetingReminders; ClipboardAlerts = d.ClipboardAlerts; AutoCollapse = d.AutoCollapse; HotkeyMods = d.HotkeyMods; OpacityPct = d.OpacityPct; Position = d.Position; Monitor = d.Monitor;
             CustomX = d.CustomX; CustomY = d.CustomY;
             Save();
+            Policy.Apply(this);
         }
 
         public static AppPrefs Load()
@@ -59,6 +69,11 @@ namespace WinIsland
                 if (kv.TryGetValue("privacyIndicator", out v)) p.PrivacyIndicator = v != "0";
                 if (kv.TryGetValue("hideInFullscreen", out v)) p.HideInFullscreen = v != "0";
                 if (kv.TryGetValue("powerSaver", out v)) p.PowerSaver = v != "0";
+                if (kv.TryGetValue("meetingReminders", out v)) p.MeetingReminders = v != "0";
+                if (kv.TryGetValue("clipboardAlerts", out v)) p.ClipboardAlerts = v == "1";
+                if (kv.TryGetValue("autoCollapse", out v)) p.AutoCollapse = v != "0";
+                if (kv.TryGetValue("hotkeys", out v)) p.HotkeyMods = Hotkeys.Normalize(v);
+                if (kv.TryGetValue("firstRunDone", out v)) p.FirstRunDone = v == "1";
                 if (kv.TryGetValue("opacity", out v)) { int op; if (int.TryParse(v, out op)) p.OpacityPct = Math.Max(40, Math.Min(100, op)); }
                 if (kv.TryGetValue("position", out v) && Array.IndexOf(PositionKeys, v) >= 0) p.Position = v;
                 if (kv.TryGetValue("monitor", out v)) p.Monitor = v;
@@ -105,6 +120,11 @@ namespace WinIsland
                     "privacyIndicator=" + (PrivacyIndicator ? "1" : "0"),
                     "hideInFullscreen=" + (HideInFullscreen ? "1" : "0"),
                     "powerSaver=" + (PowerSaver ? "1" : "0"),
+                    "meetingReminders=" + (MeetingReminders ? "1" : "0"),
+                    "clipboardAlerts=" + (ClipboardAlerts ? "1" : "0"),
+                    "autoCollapse=" + (AutoCollapse ? "1" : "0"),
+                    "hotkeys=" + HotkeyMods,
+                    "firstRunDone=" + (FirstRunDone ? "1" : "0"),
                     "opacity=" + OpacityPct.ToString(ic),
                     "position=" + Position,
                     "monitor=" + Monitor,

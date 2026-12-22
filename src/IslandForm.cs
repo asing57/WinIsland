@@ -32,12 +32,13 @@ namespace WinIsland
 
     sealed class IslandForm : Form
     {
-        const int HK_VISIBLE = 9001, HK_TITLE = 9002, HK_EXPAND = 9003, HK_FOCUS = 9004;
-        const uint VK_I = 0x49, VK_T = 0x54, VK_E = 0x45, VK_F = 0x46;
+        const int HK_VISIBLE = 9001, HK_TITLE = 9002, HK_EXPAND = 9003, HK_FOCUS = 9004, HK_MIC = 9005;
+        static readonly int[] HotkeyIds = { HK_VISIBLE, HK_TITLE, HK_EXPAND, HK_FOCUS, HK_MIC };
 
         readonly AppPrefs prefs;
         IslandTheme theme;
         readonly BackgroundMonitor monitor = new BackgroundMonitor();
+        readonly CalendarMonitor calendar = new CalendarMonitor();
         readonly SystemMonitor sys = new SystemMonitor();
         readonly LayeredSurface surface = new LayeredSurface();
         readonly Spring expandSpring = new Spring(), toastSpring = new Spring();
@@ -85,14 +86,31 @@ namespace WinIsland
         bool focusActive;
         DateTime focusStart, focusEnd;
 
+        // meeting companion
+        Meeting meeting;
+        string meetingWhen = "";
+        readonly Dictionary<string, bool> alertedSoon = new Dictionary<string, bool>(), alertedStart = new Dictionary<string, bool>();
+        bool micKnown, micMuted, callActive;
+        DateTime callStart;
+        readonly MutedTalkDetector mutedTalk = new MutedTalkDetector();
+
+        // behaviour
+        DateTime lastInteractionUtc = DateTime.UtcNow;
+        DateTime lastClipboardUtc = DateTime.MinValue;
+        bool clipboardListening;
+        string hotkeyConflicts = "";
+        bool reduceMotion;
+        string lastA11y = "";
+
         NotifyIcon tray;
         ContextMenuStrip menu;
-        ToolStripMenuItem miExpand, miTitle, miShow, miFocus;
+        ToolStripMenuItem miExpand, miTitle, miShow, miFocus, miMic, miJoin;
         SettingsForm settings;
 
         public IslandForm()
         {
             prefs = AppPrefs.Load();
+            Policy.Apply(prefs);
             theme = ThemeCatalog.Resolve(prefs.ThemeId);
 
             Text = AppInfo.Name;
@@ -103,6 +121,8 @@ namespace WinIsland
             Size = new Size(1, 1);
             Cursor = Cursors.Hand;
             Location = new Point(-2000, -2000);
+            AccessibleRole = AccessibleRole.StatusBar;
+            AccessibleName = AppInfo.Name;
 
             BuildMenu();
             ContextMenuStrip = menu;
@@ -114,7 +134,7 @@ namespace WinIsland
             tray.Visible = true;
             tray.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) SetUserShown(!userShown); };
 
-            MouseEnter += delegate { hovered = true; RequestFrame(); };
+            MouseEnter += delegate { hovered = true; lastInteractionUtc = DateTime.UtcNow; RequestFrame(); };
             MouseLeave += delegate { hovered = false; hoverBtn = Btn.None; RequestFrame(); };
             MouseDown += OnMouseDownIsland;
             MouseMove += OnMouseMoveIsland;
@@ -129,6 +149,8 @@ namespace WinIsland
             dataTimer.Tick += delegate { DataTick(); };
 
             monitor.PrivacyEnabled = prefs.PrivacyIndicator;
+            calendar.Enabled = prefs.MeetingReminders;
+            reduceMotion = !SystemInformation.UIEffectsEnabled;
             SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
             SystemEvents.SessionSwitch += OnSessionSwitch;
@@ -173,6 +195,7 @@ namespace WinIsland
         {
             base.OnHandleCreated(e);
             RegisterHotKeys();
+            UpdateClipboardListener();
         }
 
         protected override void OnLoad(EventArgs e)
@@ -180,6 +203,7 @@ namespace WinIsland
             base.OnLoad(e);
             sys.Sample();
             monitor.Start();
+            calendar.Start();
             UpdatePlacement();
             dataTimer.Start();
             DataTick();
@@ -197,7 +221,13 @@ namespace WinIsland
                     case HK_TITLE: SetTitleVisible(!prefs.ShowTitle); return;
                     case HK_EXPAND: if (!userShown) SetUserShown(true); ToggleExpand(); return;
                     case HK_FOCUS: ToggleFocus(25); return;
+                    case HK_MIC: ToggleMic(); return;
                 }
+            }
+            else if (m.Msg == Native.WM_CLIPBOARDUPDATE)
+            {
+                OnClipboardChanged();
+                return;
             }
             else if (m.Msg == Native.WM_NCHITTEST)
             {
@@ -218,13 +248,40 @@ namespace WinIsland
             base.WndProc(ref m);
         }
 
+        /// <summary>(Re-)registers the global shortcuts with the chosen modifiers; remembers any taken by other apps.</summary>
         void RegisterHotKeys()
         {
-            uint mods = Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT;
-            Native.RegisterHotKey(Handle, HK_VISIBLE, mods, VK_I);
-            Native.RegisterHotKey(Handle, HK_TITLE, mods, VK_T);
-            Native.RegisterHotKey(Handle, HK_EXPAND, mods, VK_E);
-            Native.RegisterHotKey(Handle, HK_FOCUS, mods, VK_F);
+            if (!IsHandleCreated) return;
+            foreach (int id in HotkeyIds) Native.UnregisterHotKey(Handle, id);
+            hotkeyConflicts = "";
+            uint mods = Hotkeys.Modifiers(prefs.HotkeyMods);
+            if (mods == 0) return;   // shortcuts turned off
+            for (int i = 0; i < HotkeyIds.Length; i++)
+            {
+                char letter = Hotkeys.Letters[i];
+                if (!Native.RegisterHotKey(Handle, HotkeyIds[i], mods | Native.MOD_NOREPEAT, (uint)letter))
+                    hotkeyConflicts += (hotkeyConflicts.Length > 0 ? ", " : "") + Hotkeys.Combo(prefs.HotkeyMods, letter);
+            }
+        }
+
+        void UpdateClipboardListener()
+        {
+            if (!IsHandleCreated) return;
+            bool want = prefs.ClipboardAlerts;
+            if (want == clipboardListening) return;
+            if (want) clipboardListening = Native.AddClipboardFormatListener(Handle);
+            else { Native.RemoveClipboardFormatListener(Handle); clipboardListening = false; }
+        }
+
+        void OnClipboardChanged()
+        {
+            if (!prefs.ClipboardAlerts || !primed || !EffectiveVisible) return;
+            DateTime now = DateTime.UtcNow;
+            if ((now - lastClipboardUtc).TotalMilliseconds < 700) return;   // apps often announce one copy several times
+            lastClipboardUtc = now;
+            string[] d = null;
+            try { d = ClipboardAlerts.Describe(); } catch (Exception ex) { Log.Error("Clipboard", ex); }
+            if (d != null) Enqueue(new Toast(ToastKind.Clipboard, d[0], d[1], ""));
         }
 
         // ================================================================== geometry & placement
@@ -313,7 +370,7 @@ namespace WinIsland
         {
             if (!EffectiveVisible || locked || !IsPlaying) return 0;
             bool onBattery = sys.Battery >= 0 && !sys.Charging;
-            if (sys.BatterySaver) return 0;                                   // Windows battery saver: no motion at all
+            if (sys.BatterySaver || reduceMotion) return 0;                   // battery saver / animations off: no motion
             bool exp = ExpandT > 0.5f;
             if (onBattery && prefs.PowerSaver) return exp ? 15 : 8;
             return exp ? 30 : 15;
@@ -327,6 +384,12 @@ namespace WinIsland
 
             expandSpring.Step(dt);
             toastSpring.Step(dt);
+            if (reduceMotion)
+            {
+                // Windows "Animation effects" is off: change shape instantly.
+                expandSpring.Value = expandSpring.Target; expandSpring.Velocity = 0f;
+                toastSpring.Value = toastSpring.Target; toastSpring.Velocity = 0f;
+            }
             if (toast != null && toastSpring.Target == 0f && toastSpring.Value <= 0.001f) { toast = null; ShowNextToast(); }
 
             int fps = LiveFps();
@@ -355,7 +418,7 @@ namespace WinIsland
         {
             IslandState s = new IslandState();
             s.Theme = theme;
-            s.ModeLabel = (prefs.ThemeId == "auto" ? "Auto \u2022 " + theme.Name : theme.Name + " theme") + " \u2022 Live monitor";
+            s.ModeLabel = prefs.ThemeId == "auto" ? "Auto \u2022 " + theme.Name : theme.Name + " theme";
             s.W = CurW(); s.H = CurH(); s.R = CurR();
             float e = Gfx.Clamp01(ExpandT), t = Gfx.Clamp01(ToastT);
             s.ExpandedAlpha = Gfx.Clamp01((e - 0.55f) / 0.45f);
@@ -381,6 +444,16 @@ namespace WinIsland
                 if (left < TimeSpan.Zero) left = TimeSpan.Zero;
                 s.FocusLeft = left;
                 s.FocusProgress = total.TotalSeconds > 0 ? (float)(1.0 - left.TotalSeconds / total.TotalSeconds) : 1f;
+            }
+            s.Meeting = meeting;
+            s.MeetingWhen = meetingWhen;
+            s.MeetingOnPill = meeting != null && MeetingLogic.ShowOnPill(meeting, s.Now);
+            s.MicKnown = micKnown; s.MicMuted = micMuted;
+            s.CallActive = callActive;
+            if (callActive)
+            {
+                s.CallElapsed = DateTime.UtcNow - callStart;
+                s.CallApp = privacy.MicrophoneApp;
             }
             s.HoverBtn = hoverBtn;
             s.Hovered = hovered;
@@ -416,7 +489,9 @@ namespace WinIsland
              .Append(st.Privacy.CameraApp).Append(st.Privacy.MicrophoneApp).Append('|')
              .Append(st.FocusActive ? (int)st.FocusLeft.TotalSeconds : -1).Append('|')
              .Append(st.Toast == null ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(st.Toast)).Append('|')
-             .Append(st.ModeLabel);
+             .Append(st.ModeLabel).Append('|')
+             .Append(st.Meeting == null ? "" : st.Meeting.Key + st.Meeting.JoinUrl.Length).Append(st.MeetingWhen).Append(st.MeetingOnPill ? 'P' : '-').Append('|')
+             .Append(st.MicKnown ? (st.MicMuted ? 'm' : 'u') : '-').Append(st.CallActive ? (int)st.CallElapsed.TotalSeconds : -1).Append(st.CallApp);
             return b.ToString();
         }
 
@@ -505,6 +580,8 @@ namespace WinIsland
             // Hidden by the user, behind a full-screen app, or the PC is locked: do almost nothing.
             bool active = EffectiveVisible && !locked;
             monitor.Paused = !active;
+            calendar.Paused = !active;
+            if (dataTicks % 10 == 0) reduceMotion = !SystemInformation.UIEffectsEnabled;
 
             IslandTheme resolved = ThemeCatalog.Resolve(prefs.ThemeId);
             if (resolved.Id != theme.Id)
@@ -574,6 +651,24 @@ namespace WinIsland
             }
             privacy = p;
 
+            // calls: an app is using the microphone
+            bool inCall = p.Microphone;
+            if (inCall && !callActive) callStart = DateTime.UtcNow;
+            callActive = inCall;
+
+            // microphone mute state (cheap COM read; only when it can be seen)
+            if (callActive || expanded || dataTicks % 5 == 0)
+            {
+                bool? mm = MicControl.IsMuted();
+                micKnown = mm.HasValue; micMuted = mm.HasValue && mm.Value;
+            }
+            if (callActive && micMuted && mutedTalk.Sample(true, true, MicControl.InputPeak(), DateTime.UtcNow))
+                EnqueueAlways(new Toast(ToastKind.MicMuted, "You're muted", "Click the mic or press " + ShortcutOr(Hotkeys.Mic, "the mic button") + " to unmute", ""));
+            else if (!callActive || !micMuted) mutedTalk.Sample(false, false, -1f, DateTime.UtcNow);
+
+            // meetings (Outlook)
+            UpdateMeeting();
+
             // battery
             if (sys.Battery >= 0)
             {
@@ -595,11 +690,80 @@ namespace WinIsland
             // toast expiry
             if (toast != null && toastSpring.Target > 0f && DateTime.UtcNow >= toastUntil) { toastSpring.Target = 0f; }
 
+            // the expanded card closes itself after 8 s without the mouse on it
+            if (expanded && prefs.AutoCollapse && !hovered && !dragging && (DateTime.UtcNow - lastInteractionUtc).TotalSeconds >= 8)
+                ToggleExpand();
+
+            // one-time hints
+            if (primed && !prefs.FirstRunDone)
+            {
+                prefs.FirstRunDone = true; prefs.Save();
+                EnqueueAlways(new Toast(ToastKind.Welcome, "Welcome to " + AppInfo.Name, "Click to expand \u2022 right-click for settings", ""));
+            }
+            if (primed && hotkeyConflicts.Length > 0)
+            {
+                EnqueueAlways(new Toast(ToastKind.Info, "Shortcut taken by another app", hotkeyConflicts + " \u2022 change it in Settings", ""));
+                hotkeyConflicts = "";
+            }
+
             if (dataTicks % 5 == 0 && IsHandleCreated)
                 Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
 
             primed = true;
+            UpdateAccessibleName();
             RequestFrame();   // renders once; skipped entirely if nothing visible changed
+        }
+
+        void UpdateMeeting()
+        {
+            CalendarSnapshot cs = prefs.MeetingReminders ? calendar.Snapshot : CalendarSnapshot.None;
+            if (testMeetings != null) { cs = new CalendarSnapshot(); cs.Items = testMeetings; cs.Available = true; }
+            DateTime now = DateTime.Now;
+            meeting = MeetingLogic.Relevant(cs.Items, now, TimeSpan.FromHours(12));
+            meetingWhen = MeetingLogic.When(meeting, now);
+            if (meeting == null || !primed) return;
+            switch (MeetingLogic.Due(meeting, now))
+            {
+                case MeetingLogic.Alert.Soon:
+                    if (Once(alertedSoon, meeting.Key))
+                        EnqueueAlways(new Toast(ToastKind.Meeting, meeting.Subject, "Starts " + meetingWhen + (meeting.JoinUrl.Length > 0 ? " \u2022 click to join" : ""), ""));
+                    break;
+                case MeetingLogic.Alert.Starting:
+                    if (Once(alertedStart, meeting.Key))
+                    {
+                        alertedSoon[meeting.Key] = true;
+                        string svc = meeting.Service;
+                        EnqueueAlways(new Toast(ToastKind.Meeting, meeting.Subject, "Starting now" + (svc.Length > 0 ? " on " + svc + " \u2022 click to join" : ""), ""));
+                    }
+                    break;
+            }
+            if (alertedSoon.Count > 200) { alertedSoon.Clear(); alertedStart.Clear(); }
+        }
+
+        static bool Once(Dictionary<string, bool> seen, string key)
+        {
+            if (seen.ContainsKey(key)) return false;
+            seen[key] = true;
+            return true;
+        }
+
+        void UpdateAccessibleName()
+        {
+            try
+            {
+                string d = IslandRenderer.Describe(BuildState());
+                if (d == lastA11y) return;
+                lastA11y = d;
+                AccessibleName = d;
+                AccessibilityNotifyClients(AccessibleEvents.NameChange, -1);
+            }
+            catch { }
+        }
+
+        string ShortcutOr(char letter, string fallback)
+        {
+            string c = Hotkeys.Combo(prefs.HotkeyMods, letter);
+            return c.Length > 0 ? c : fallback;
         }
 
         static string JoinNonEmpty(string a, string b)
@@ -613,7 +777,14 @@ namespace WinIsland
 
         void Enqueue(Toast t)
         {
-            if (!prefs.LiveAlerts || !EffectiveVisible) return;
+            if (!prefs.LiveAlerts) return;
+            EnqueueAlways(t);
+        }
+
+        /// <summary>For alerts with their own setting (meetings, mic, hints): shown even if live alerts are off.</summary>
+        void EnqueueAlways(Toast t)
+        {
+            if (!EffectiveVisible) return;
             if (expanded) return;   // the expanded card already shows everything
             if (toastQueue.Count >= 3) toastQueue.Dequeue();
             toastQueue.Enqueue(t);
@@ -634,8 +805,9 @@ namespace WinIsland
         {
             if (toastQueue.Count == 0 || expanded) return;
             toast = toastQueue.Dequeue();
-            toastUntil = DateTime.UtcNow.AddSeconds(3.8);
+            toastUntil = DateTime.UtcNow.AddSeconds(toast.Kind == ToastKind.Meeting || toast.Kind == ToastKind.Welcome ? 6.5 : 3.8);
             toastSpring.Target = 1f;
+            UpdateAccessibleName();
             RequestFrame();
         }
 
@@ -672,6 +844,7 @@ namespace WinIsland
                 }
                 return;
             }
+            lastInteractionUtc = DateTime.UtcNow;
             int hb = IslandRenderer.HitTest(BuildState(), ToLogical(e.Location));
             if (hb != hoverBtn) { hoverBtn = hb; RequestFrame(); }
         }
@@ -702,7 +875,14 @@ namespace WinIsland
                 case Btn.Eye: SetTitleVisible(!prefs.ShowTitle); break;
                 case Btn.Gear: OpenSettings(); break;
                 case Btn.Focus: ToggleFocus(25); break;
-                default: ToggleExpand(); break;
+                case Btn.Mic: ToggleMic(); break;
+                case Btn.Join: JoinMeeting(); break;
+                default:
+                    // Clicking a meeting alert opens the meeting straight away.
+                    if (toast != null && toast.Kind == ToastKind.Meeting && !expanded && meeting != null && meeting.JoinUrl.Length > 0 && toastSpring.Target > 0f)
+                    { JoinMeeting(); toastSpring.Target = 0f; RequestFrame(); }
+                    else ToggleExpand();
+                    break;
             }
         }
 
@@ -722,9 +902,34 @@ namespace WinIsland
             RequestFrame();
         }
 
+        void ToggleMic()
+        {
+            bool? r = MicControl.Toggle();
+            if (!r.HasValue)
+            {
+                ForceToast(new Toast(ToastKind.Info, "No microphone found", "Connect a microphone or headset", ""));
+                return;
+            }
+            micKnown = true; micMuted = r.Value;
+            if (!expanded)
+                ForceToast(micMuted ? new Toast(ToastKind.MicMuted, "Microphone muted", "Muted for every app", "")
+                                    : new Toast(ToastKind.MicLive, "Microphone on", "Apps can hear you", ""));
+            UpdateMenuText();
+            RequestFrame();
+        }
+
+        void JoinMeeting()
+        {
+            if (meeting == null || !MeetingLinks.IsAllowed(meeting.JoinUrl)) return;
+            try { Process.Start(meeting.JoinUrl); }
+            catch (Exception ex) { Log.Error("Join meeting", ex); }
+            if (expanded) ToggleExpand();
+        }
+
         void ToggleExpand()
         {
             expanded = !expanded;
+            lastInteractionUtc = DateTime.UtcNow;
             expandSpring.Target = expanded ? 1f : 0f;
             if (expanded) { toastSpring.Target = 0f; toastQueue.Clear(); }
             RequestFrame();
@@ -741,7 +946,7 @@ namespace WinIsland
             focusActive = true;
             focusStart = DateTime.Now;
             focusEnd = focusStart.AddMinutes(minutes);
-            if (!expanded) ForceToast(new Toast(ToastKind.Focus, "Focus started", minutes + " minutes \u2022 Ctrl+Alt+F to stop", ""));
+            if (!expanded) ForceToast(new Toast(ToastKind.Focus, "Focus started", minutes + " minutes \u2022 " + ShortcutOr(Hotkeys.Focus, "right-click") + " to stop", ""));
             RequestFrame();
         }
 
@@ -789,6 +994,10 @@ namespace WinIsland
             ApplyTheme();
             monitor.PrivacyEnabled = prefs.PrivacyIndicator;
             if (!prefs.PrivacyIndicator) privacy = PrivacySnapshot.None;
+            calendar.Enabled = prefs.MeetingReminders;
+            if (!prefs.MeetingReminders) meeting = null;
+            RegisterHotKeys();
+            UpdateClipboardListener();
             UpdatePlacement();
             UpdateMenuText();
             RequestFrame();
@@ -829,6 +1038,8 @@ namespace WinIsland
             if (e.Mode != PowerModes.Resume) return;
             if (InvokeRequired) { BeginInvoke(new MethodInvoker(delegate { OnPowerModeChanged(sender, e); })); return; }
             AudioMeter.Reset();
+            MicControl.Reset();
+            calendar.RefreshNow();
             UpdatePlacement();
             RequestFrame();
         }
@@ -843,7 +1054,6 @@ namespace WinIsland
             menu.ShowImageMargin = false;
 
             miExpand = new ToolStripMenuItem("Expand", null, delegate { if (!userShown) SetUserShown(true); ToggleExpand(); });
-            miExpand.ShortcutKeyDisplayString = "Ctrl+Alt+E";
             menu.Items.Add(miExpand);
 
             miFocus = new ToolStripMenuItem("Focus timer");
@@ -862,14 +1072,18 @@ namespace WinIsland
             menu.Items.Add(miFocus);
 
             miTitle = new ToolStripMenuItem("Hide title", null, delegate { SetTitleVisible(!prefs.ShowTitle); });
-            miTitle.ShortcutKeyDisplayString = "Ctrl+Alt+T";
             menu.Items.Add(miTitle);
+
+            miMic = new ToolStripMenuItem("Mute microphone", null, delegate { ToggleMic(); });
+            menu.Items.Add(miMic);
+            miJoin = new ToolStripMenuItem("Join meeting", null, delegate { JoinMeeting(); });
+            menu.Items.Add(miJoin);
+            menu.Items.Add(new ToolStripMenuItem("Lock PC", null, delegate { Native.LockWorkStation(); }));
 
             menu.Items.Add(new ToolStripMenuItem("Settings && themes...", null, delegate { OpenSettings(); }));
             menu.Items.Add(new ToolStripMenuItem("Reset position", null, delegate { ResetPosition(); }));
 
             miShow = new ToolStripMenuItem("Hide WinIsland", null, delegate { SetUserShown(!userShown); });
-            miShow.ShortcutKeyDisplayString = "Ctrl+Alt+I";
             menu.Items.Add(miShow);
 
             menu.Items.Add(new ToolStripSeparator());
@@ -886,6 +1100,14 @@ namespace WinIsland
             miTitle.Text = prefs.ShowTitle ? "Hide title" : "Show title";
             miShow.Text = userShown ? "Hide WinIsland" : "Show WinIsland";
             miFocus.Text = focusActive ? "Focus timer (running)" : "Focus timer";
+            miMic.Text = micKnown && micMuted ? "Unmute microphone" : "Mute microphone";
+            bool canJoin = meeting != null && meeting.JoinUrl.Length > 0;
+            miJoin.Visible = canJoin;
+            if (canJoin) miJoin.Text = "Join " + (meeting.Subject.Length > 28 ? meeting.Subject.Substring(0, 27) + "\u2026" : meeting.Subject);
+            miExpand.ShortcutKeyDisplayString = Hotkeys.Combo(prefs.HotkeyMods, Hotkeys.Expand);
+            miTitle.ShortcutKeyDisplayString = Hotkeys.Combo(prefs.HotkeyMods, Hotkeys.Title);
+            miShow.ShortcutKeyDisplayString = Hotkeys.Combo(prefs.HotkeyMods, Hotkeys.Visible);
+            miMic.ShortcutKeyDisplayString = Hotkeys.Combo(prefs.HotkeyMods, Hotkeys.Mic);
         }
 
         void ShowAbout()
@@ -895,6 +1117,9 @@ namespace WinIsland
                 AppInfo.Name + " " + AppInfo.Version + "\n\n" +
                 "A live-activity island for Windows 10/11.\n\n" +
                 "Now-playing source: " + media + "\n" +
+                "Meetings: " + (prefs.MeetingReminders ? (calendar.Snapshot.Status.Length > 0 ? calendar.Snapshot.Status : "checking Outlook\u2026") : "off") + "\n" +
+                "Microphone: " + (MicControl.Available ? "found (mute with " + ShortcutOr(Hotkeys.Mic, "the mic button") + ")" : "not found") + "\n" +
+                (Policy.Any ? "Some settings are managed by your organization.\n" : "") +
                 "Settings: " + AppPrefs.Folder + "\n\n" +
                 perf.Summary() + "\n\n" +
                 "100% offline. No telemetry. No admin rights.\n" +
@@ -918,14 +1143,50 @@ namespace WinIsland
             if (frameCache != null) { frameCache.Dispose(); frameCache = null; }
             try
             {
-                Native.UnregisterHotKey(Handle, HK_VISIBLE); Native.UnregisterHotKey(Handle, HK_TITLE);
-                Native.UnregisterHotKey(Handle, HK_EXPAND); Native.UnregisterHotKey(Handle, HK_FOCUS);
+                foreach (int id in HotkeyIds) Native.UnregisterHotKey(Handle, id);
+                if (clipboardListening) Native.RemoveClipboardFormatListener(Handle);
             }
             catch { }
             if (tray != null) { tray.Visible = false; tray.Dispose(); }
             monitor.Dispose();
+            calendar.Dispose();
             surface.Dispose();
             base.OnFormClosed(e);
+        }
+
+        // ================================================================== self-test hooks (WinIsland.exe --selftest)
+
+        internal static bool SelfTestMode;
+        Meeting[] testMeetings;
+
+        internal Rectangle TestWindowRect { get { float x, y; return WindowRect(out x, out y); } }
+        internal bool TestExpanded { get { return expanded && ExpandT > 0.9f; } }
+        internal ToastKind TestToastKind { get { return toast != null ? toast.Kind : (ToastKind)(-1); } }
+        internal bool TestJoinVisible { get { return !IslandRenderer.BtnRect(BuildState(), Btn.Join).IsEmpty; } }
+        internal long TestFrames { get { return perf.Frames; } }
+        internal string TestPerf { get { return perf.Summary(); } }
+        internal bool TestPlaying { get { return IsPlaying; } }
+        internal Form TestSettings { get { return settings; } }
+
+        internal void TestMeetings(Meeting[] items)
+        {
+            testMeetings = items;
+            alertedSoon.Clear(); alertedStart.Clear();
+            DataTick();
+        }
+
+        internal void TestAction(string what)
+        {
+            switch (what)
+            {
+                case "expand": if (!expanded) ToggleExpand(); break;
+                case "collapse": if (expanded) ToggleExpand(); break;
+                case "focus": ToggleFocus(25); break;
+                case "settings": OpenSettings(); break;
+                case "hide": SetUserShown(false); break;
+                case "show": SetUserShown(true); break;
+                case "quit": QuitApp(); break;
+            }
         }
 
         static Icon MakeTrayIcon(Color accent)

@@ -169,8 +169,8 @@ namespace WinIsland
         readonly Action onApply;
         readonly List<ThemeSwatch> swatches = new List<ThemeSwatch>();
         readonly IslandPreview preview;
-        CheckBox chkTitle, chkAlerts, chkPrivacy, chkFullscreen, chkStartup, chkPower;
-        ComboBox cmbPos, cmbDisplay;
+        CheckBox chkTitle, chkAlerts, chkPrivacy, chkFullscreen, chkStartup, chkPower, chkMeetings, chkClipboard, chkAutoCollapse;
+        ComboBox cmbPos, cmbDisplay, cmbKeys;
         TrackBar tbOpacity;
         Label lblOpacity;
         readonly List<string> displayIds = new List<string>();
@@ -194,7 +194,7 @@ namespace WinIsland
             TopMost = true;
             ShowIcon = false;
             const int pad = 22, inner = 546;
-            ClientSize = new Size(pad * 2 + inner, 612);
+            ClientSize = new Size(pad * 2 + inner, 662);
 
             Controls.Add(MakeLabel(AppInfo.Name, pad, 12, new Font("Segoe UI Semibold", 14f), Fg));
             Controls.Add(MakeLabel("Themes, privacy and placement  \u2022  v" + AppInfo.Version, pad + 1, 43, new Font("Segoe UI", 8.5f), Muted));
@@ -208,19 +208,34 @@ namespace WinIsland
 
             AddRow("TIME OF DAY", 1, 5, pad, 194, inner);
             AddRow("SEASONS", 6, 4, pad, 274, inner);
-            AddRow("CLASSIC & MODERN", 10, 3, pad, 354, inner);
+            AddRow("CLASSIC & MODERN", 10, ThemeCatalog.Selectable - 10, pad, 354, inner);
 
             Panel div = new Panel();
             div.BackColor = Color.FromArgb(42, 46, 58); div.Location = new Point(pad, 438); div.Size = new Size(inner, 1);
             Controls.Add(div);
 
             int c2 = pad + 284;
-            chkTitle = AddCheck("Show playing title  (Ctrl+Alt+T)", pad, 450);
+            chkTitle = AddCheck("Show playing title", pad, 450);
             chkAlerts = AddCheck("Live alerts (charging, camera, music)", pad, 474);
             chkPrivacy = AddCheck("Camera && microphone indicator", pad, 498);
             chkFullscreen = AddCheck("Hide over full-screen apps", c2, 450);
             chkStartup = AddCheck("Start with Windows", c2, 474);
             chkPower = AddCheck("Save power on battery", c2, 498);
+            chkMeetings = AddCheck("Meeting reminders (Outlook)", pad, 522);
+            chkClipboard = AddCheck("\"Copied\" alerts", c2, 522);
+            chkAutoCollapse = AddCheck("Auto-close the expanded card", pad, 546);
+            Controls.Add(MakeLabel("Shortcuts", c2, 548, Font, Muted));
+            cmbKeys = AddCombo(c2 + 70, 544, pad + inner - (c2 + 70));
+            cmbKeys.Items.AddRange(Hotkeys.Labels);
+            cmbKeys.SelectedIndexChanged += delegate
+            {
+                if (syncing || cmbKeys.SelectedIndex < 0) return;
+                prefs.HotkeyMods = Hotkeys.Keys[cmbKeys.SelectedIndex];
+                Commit();
+            };
+            chkMeetings.CheckedChanged += delegate { if (syncing) return; prefs.MeetingReminders = chkMeetings.Checked; Commit(); };
+            chkClipboard.CheckedChanged += delegate { if (syncing) return; prefs.ClipboardAlerts = chkClipboard.Checked; Commit(); };
+            chkAutoCollapse.CheckedChanged += delegate { if (syncing) return; prefs.AutoCollapse = chkAutoCollapse.Checked; Commit(); };
             chkPower.CheckedChanged += delegate { if (syncing) return; prefs.PowerSaver = chkPower.Checked; Commit(); };
 
             chkTitle.CheckedChanged += delegate { if (syncing) return; prefs.ShowTitle = chkTitle.Checked; Commit(); };
@@ -238,8 +253,8 @@ namespace WinIsland
                 }
             };
 
-            Controls.Add(MakeLabel("Position", pad, 534, Font, Muted));
-            cmbPos = AddCombo(pad + 64, 530, 160);
+            Controls.Add(MakeLabel("Position", pad, 584, Font, Muted));
+            cmbPos = AddCombo(pad + 64, 580, 160);
             cmbPos.Items.AddRange(PosLabels);
             cmbPos.SelectedIndexChanged += delegate
             {
@@ -248,8 +263,8 @@ namespace WinIsland
                 Commit();
             };
 
-            Controls.Add(MakeLabel("Display", c2, 534, Font, Muted));
-            cmbDisplay = AddCombo(c2 + 58, 530, pad + inner - (c2 + 58));
+            Controls.Add(MakeLabel("Display", c2, 584, Font, Muted));
+            cmbDisplay = AddCombo(c2 + 58, 580, pad + inner - (c2 + 58));
             cmbDisplay.SelectedIndexChanged += delegate
             {
                 if (syncing || cmbDisplay.SelectedIndex < 0) return;
@@ -258,12 +273,12 @@ namespace WinIsland
                 Commit();
             };
 
-            Controls.Add(MakeLabel("Opacity", pad, 573, Font, Muted));
-            lblOpacity = MakeLabel("100%", pad + 56, 573, new Font("Segoe UI Semibold", 9f), Color.FromArgb(56, 189, 248));
+            Controls.Add(MakeLabel("Opacity", pad, 623, Font, Muted));
+            lblOpacity = MakeLabel("100%", pad + 56, 623, new Font("Segoe UI Semibold", 9f), Color.FromArgb(56, 189, 248));
             Controls.Add(lblOpacity);
             tbOpacity = new TrackBar();
             tbOpacity.Minimum = 40; tbOpacity.Maximum = 100; tbOpacity.TickStyle = TickStyle.None;
-            tbOpacity.Location = new Point(pad + 100, 567); tbOpacity.Size = new Size(170, 28);
+            tbOpacity.Location = new Point(pad + 100, 617); tbOpacity.Size = new Size(170, 28);
             tbOpacity.BackColor = Bg;
             tbOpacity.Scroll += delegate
             {
@@ -276,7 +291,7 @@ namespace WinIsland
             };
             Controls.Add(tbOpacity);
 
-            Button reset = MakeButton("Reset defaults", pad + inner - 222, 563, 112, Color.FromArgb(46, 30, 36), Color.FromArgb(255, 196, 196), Color.FromArgb(98, 56, 66));
+            Button reset = MakeButton("Reset defaults", pad + inner - 222, 613, 112, Color.FromArgb(46, 30, 36), Color.FromArgb(255, 196, 196), Color.FromArgb(98, 56, 66));
             reset.Click += delegate
             {
                 prefs.ResetToDefaults();
@@ -285,7 +300,7 @@ namespace WinIsland
             };
             Controls.Add(reset);
 
-            Button done = MakeButton("Done", pad + inner - 100, 563, 100, Color.FromArgb(10, 132, 255), Color.White, Color.FromArgb(10, 132, 255));
+            Button done = MakeButton("Done", pad + inner - 100, 613, 100, Color.FromArgb(10, 132, 255), Color.White, Color.FromArgb(10, 132, 255));
             done.Click += delegate { Close(); };
             Controls.Add(done);
             AcceptButton = done;
@@ -360,6 +375,13 @@ namespace WinIsland
             return b;
         }
 
+        static void Lock(Control c, string policyName)
+        {
+            bool locked = Policy.IsLocked(policyName);
+            c.Enabled = !locked;
+            if (locked && !c.Text.EndsWith(" (managed)") && c is CheckBox) c.Text += " (managed)";
+        }
+
         void SelectTheme(string id)
         {
             prefs.ThemeId = id;
@@ -387,6 +409,16 @@ namespace WinIsland
                 chkPrivacy.Checked = prefs.PrivacyIndicator;
                 chkFullscreen.Checked = prefs.HideInFullscreen;
                 chkPower.Checked = prefs.PowerSaver;
+                chkMeetings.Checked = prefs.MeetingReminders;
+                chkClipboard.Checked = prefs.ClipboardAlerts;
+                chkAutoCollapse.Checked = prefs.AutoCollapse;
+                cmbKeys.SelectedIndex = Math.Max(0, Array.IndexOf(Hotkeys.Keys, Hotkeys.Normalize(prefs.HotkeyMods)));
+                // Settings enforced by the organization (registry policy) cannot be changed here.
+                Lock(chkAlerts, "LiveAlerts"); Lock(chkPrivacy, "PrivacyIndicator"); Lock(chkMeetings, "MeetingReminders");
+                Lock(chkClipboard, "ClipboardAlerts"); Lock(chkFullscreen, "HideInFullscreen"); Lock(chkPower, "PowerSaver");
+                Lock(chkTitle, "ShowTitle"); Lock(chkAutoCollapse, "AutoCollapse"); Lock(cmbKeys, "Hotkeys");
+                bool themeLocked = Policy.IsLocked("Theme");
+                foreach (ThemeSwatch sw in swatches) sw.Enabled = !themeLocked;
                 chkStartup.Checked = StartupShortcut.IsEnabled;
                 int pi = Array.IndexOf(AppPrefs.PositionKeys, prefs.Position);
                 cmbPos.SelectedIndex = pi >= 0 ? pi : 0;

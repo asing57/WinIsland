@@ -10,12 +10,21 @@ namespace WinIsland
     static class Program
     {
         [STAThread]
-        static void Main()
+        static int Main(string[] args)
         {
             bool createdNew;
             using (Mutex mutex = new Mutex(true, @"Local\WinIsland.SingleInstance.3f6c2a91", out createdNew))
             {
-                if (!createdNew) return;   // already running
+                if (args.Length > 0 && args[0].Equals("--selftest", StringComparison.OrdinalIgnoreCase))
+                {
+                    Native.EnableDpiAwareness();
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    return SelfTest.Run(args.Length > 1 ? args[1] : null, !createdNew);
+                }
+                if (args.Length > 0 && args[0].Equals("--register", StringComparison.OrdinalIgnoreCase)) return Installer.Register() ? 0 : 1;
+                if (args.Length > 0 && args[0].Equals("--unregister", StringComparison.OrdinalIgnoreCase)) return Installer.Unregister() ? 0 : 1;
+                if (!createdNew) return 0;   // already running
 
                 Native.EnableDpiAwareness();
                 Application.EnableVisualStyles();
@@ -30,6 +39,7 @@ namespace WinIsland
                 Application.Run(new IslandForm());
                 GC.KeepAlive(mutex);
             }
+            return 0;
         }
     }
 
@@ -62,23 +72,69 @@ namespace WinIsland
             try { if (IsEnabled) Create(); } catch (Exception ex) { Log.Error("Startup shortcut refresh", ex); }
         }
 
-        static void Create()
+        static void Create() { CreateShortcut(LinkPath, Application.ExecutablePath, ""); }
+
+        /// <summary>Writes a .lnk file through the Windows Script Host shell object.</summary>
+        public static void CreateShortcut(string linkPath, string exe, string arguments)
         {
-            string exe = Application.ExecutablePath;
             Type shellType = Type.GetTypeFromProgID("WScript.Shell");
             if (shellType == null) throw new InvalidOperationException("Windows Script Host is not available.");
             object shell = Activator.CreateInstance(shellType);
             try
             {
-                object link = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { LinkPath });
+                object link = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { linkPath });
                 Type lt = link.GetType();
                 lt.InvokeMember("TargetPath", BindingFlags.SetProperty, null, link, new object[] { exe });
+                if (arguments.Length > 0) lt.InvokeMember("Arguments", BindingFlags.SetProperty, null, link, new object[] { arguments });
                 lt.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, link, new object[] { Path.GetDirectoryName(exe) });
                 lt.InvokeMember("Description", BindingFlags.SetProperty, null, link, new object[] { AppInfo.Name });
                 lt.InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
                 System.Runtime.InteropServices.Marshal.FinalReleaseComObject(link);
             }
             finally { System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell); }
+        }
+    }
+
+    /// <summary>Used by install.bat / uninstall.bat: Start menu shortcut and the "Apps and features" entry, current user only.</summary>
+    static class Installer
+    {
+        const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\WinIsland";
+
+        static string MenuLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), AppInfo.Name + ".lnk"); } }
+
+        public static bool Register()
+        {
+            try
+            {
+                string exe = Application.ExecutablePath, dir = Path.GetDirectoryName(exe);
+                StartupShortcut.CreateShortcut(MenuLink, exe, "");
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(UninstallKey))
+                {
+                    string un = Path.Combine(dir, "uninstall.bat");
+                    k.SetValue("DisplayName", AppInfo.Name);
+                    k.SetValue("DisplayVersion", AppInfo.Version);
+                    k.SetValue("Publisher", "WinIsland contributors");
+                    k.SetValue("DisplayIcon", exe);
+                    k.SetValue("InstallLocation", dir);
+                    k.SetValue("UninstallString", "\"" + un + "\"");
+                    k.SetValue("QuietUninstallString", "\"" + un + "\" /quiet");
+                    k.SetValue("NoModify", 1, Microsoft.Win32.RegistryValueKind.DWord);
+                    k.SetValue("NoRepair", 1, Microsoft.Win32.RegistryValueKind.DWord);
+                    k.SetValue("EstimatedSize", (int)Math.Max(1, new FileInfo(exe).Length / 1024), Microsoft.Win32.RegistryValueKind.DWord);
+                }
+                return true;
+            }
+            catch (Exception ex) { Log.Error("Register", ex); return false; }
+        }
+
+        public static bool Unregister()
+        {
+            bool ok = true;
+            try { if (File.Exists(MenuLink)) File.Delete(MenuLink); } catch (Exception ex) { ok = false; Log.Error("Unregister menu", ex); }
+            string err;
+            if (StartupShortcut.IsEnabled && !StartupShortcut.Set(false, out err)) ok = false;
+            try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false); } catch (Exception ex) { ok = false; Log.Error("Unregister key", ex); }
+            return ok;
         }
     }
 }

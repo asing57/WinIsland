@@ -1,0 +1,70 @@
+name: Windows build & test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # only used to publish test results to the ci-results branch
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build, unit tests and on-PC self-test
+        shell: cmd
+        run: test.bat /nopause
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '## WinIsland test results'
+            echo '```'
+            cat test-results/unit-tests.txt 2>/dev/null || echo "unit tests did not run"
+            echo
+            cat test-results/selftest-report.txt 2>/dev/null || echo "self-test did not run"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Annotations make the results readable from the checks page.
+          grep -h '^FAIL' test-results/selftest-report.txt 2>/dev/null | while read -r l; do echo "::error title=Self-test::$l"; done
+          grep -h '^FAIL' test-results/unit-tests.txt 2>/dev/null | while read -r l; do echo "::error title=Unit test::$l"; done
+          echo "::notice title=Unit tests::$(tail -n 1 test-results/unit-tests.txt 2>/dev/null)"
+          echo "::notice title=Self-test::$(tail -n 1 test-results/selftest-report.txt 2>/dev/null)"
+
+      - name: Upload app and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinIsland-${{ github.sha }}
+          path: |
+            WinIsland.exe
+            test-results/*.txt
+            test-results/*.png
+            test-results/*.log
+
+      - name: Publish results to the ci-results branch
+        if: always() && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          out="$RUNNER_TEMP/ci-results"
+          mkdir -p "$out"
+          cp test-results/*.txt test-results/*.png test-results/*.log "$out"/ 2>/dev/null || true
+          cd "$out"
+          echo "Results for ${GITHUB_SHA} ($(date -u +%Y-%m-%dT%H:%M:%SZ))" > README.md
+          git init -q
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git checkout -q -b ci-results
+          git add -A
+          git commit -q -m "Test results for ${GITHUB_SHA}"
+          git push -q --force "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-results

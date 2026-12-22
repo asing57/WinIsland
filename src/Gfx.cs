@@ -91,8 +91,20 @@ namespace WinIsland
         public static void TextFit(Graphics g, string s, Font f, Color c, float x, float cy, float maxW)
         {
             if (string.IsNullOrEmpty(s) || maxW < 8f || c.A == 0) return;
+            // Shorten with "…" ourselves (some GDI+ builds ignore the ellipsis flag on narrow rectangles).
+            if (Measure(g, s, f).Width > maxW)
+            {
+                int lo = 0, hi = s.Length;
+                while (lo < hi)
+                {
+                    int mid = (lo + hi + 1) / 2;
+                    if (Measure(g, s.Substring(0, mid).TrimEnd() + "\u2026", f).Width <= maxW) lo = mid; else hi = mid - 1;
+                }
+                if (lo == 0) return;
+                s = s.Substring(0, lo).TrimEnd() + "\u2026";
+            }
             float h = f.GetHeight(g) + 2f;
-            using (SolidBrush b = new SolidBrush(c)) g.DrawString(s, f, b, new RectangleF(x, cy - h / 2f, maxW, h), TypoEllipsis);
+            using (SolidBrush b = new SolidBrush(c)) g.DrawString(s, f, b, new RectangleF(x, cy - h / 2f, maxW + 2f, h), TypoEllipsis);
         }
 
         public static GraphicsPath RoundRect(float x, float y, float w, float h, float r)
@@ -251,6 +263,39 @@ namespace WinIsland
                 g.DrawArc(p, cx - s * 0.36f, cy - s * 0.3f, s * 0.72f, s * 0.62f, 0, 180);
                 g.DrawLine(p, cx, cy + s * 0.32f, cx, cy + s * 0.55f);
             }
+        }
+
+        /// <summary>Diagonal "off" stroke drawn over a glyph (muted microphone).</summary>
+        public static void Slash(Graphics g, Color c, float cx, float cy, float s)
+        {
+            using (Pen p = RoundPen(c, Math.Max(1.4f, s * 0.13f)))
+                g.DrawLine(p, cx - s * 0.48f, cy - s * 0.52f, cx + s * 0.48f, cy + s * 0.52f);
+        }
+
+        public static void GlyphCalendar(Graphics g, Color c, float cx, float cy, float s)
+        {
+            float w = s * 0.92f, h = s * 0.84f, x = cx - w / 2f, y = cy - h / 2f + s * 0.04f;
+            using (Pen p = RoundPen(c, Math.Max(1.2f, s * 0.11f)))
+            {
+                using (GraphicsPath gp = RoundRect(x, y, w, h, s * 0.18f)) g.DrawPath(p, gp);
+                g.DrawLine(p, x + w * 0.28f, y - s * 0.12f, x + w * 0.28f, y + s * 0.14f);
+                g.DrawLine(p, x + w * 0.72f, y - s * 0.12f, x + w * 0.72f, y + s * 0.14f);
+            }
+            FillRound(g, c, x, y, w, h * 0.3f, s * 0.12f);
+            float d = s * 0.13f;
+            for (int i = 0; i < 3; i++) FillCircle(g, c, x + w * (0.27f + i * 0.23f), y + h * 0.66f, d / 1.6f);
+        }
+
+        public static void GlyphClipboard(Graphics g, Color c, float cx, float cy, float s)
+        {
+            float w = s * 0.74f, h = s * 0.9f, x = cx - w / 2f, y = cy - h / 2f + s * 0.05f;
+            using (Pen p = RoundPen(c, Math.Max(1.2f, s * 0.11f)))
+            {
+                using (GraphicsPath gp = RoundRect(x, y, w, h, s * 0.14f)) g.DrawPath(p, gp);
+                g.DrawLine(p, x + w * 0.25f, y + h * 0.45f, x + w * 0.75f, y + h * 0.45f);
+                g.DrawLine(p, x + w * 0.25f, y + h * 0.68f, x + w * 0.6f, y + h * 0.68f);
+            }
+            FillRound(g, c, cx - w * 0.28f, y - s * 0.1f, w * 0.56f, s * 0.22f, s * 0.08f);
         }
 
         public static void GlyphBolt(Graphics g, Color c, float cx, float cy, float s)
@@ -429,6 +474,8 @@ namespace WinIsland
                     }
                     break;
                 case "neon": GlyphBolt(g, Color.FromArgb(alpha, 34, 211, 238), cx, cy, r * 1.4f); break;
+                case "paper": DrawCloud(g, cx, cy + r * 0.1f, r * 0.95f, Color.FromArgb(129, 140, 248), alpha); break;
+                case "contrast": GlyphSparkle(g, Color.FromArgb(alpha, 255, 255, 0), cx, cy, r * 1.3f); break;
                 default: GlyphSparkle(g, Color.FromArgb(alpha, theme.Accent1), cx, cy, r * 1.3f); break;
             }
         }

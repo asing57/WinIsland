@@ -69,8 +69,49 @@ namespace WinIsland
               C(45, 212, 191), C(125, 211, 252), C(236, 254, 255), C(142, 198, 210), C(102, 152, 168), C(20, 184, 166)),
             T("neon", "Neon", "Cyber glow", "classic", false,
               C(26, 12, 46), C(8, 4, 16), C(192, 132, 252), C(34, 211, 238), C(232, 121, 249),
-              C(34, 211, 238), C(244, 114, 182), C(245, 240, 255), C(182, 156, 220), C(142, 118, 178), C(232, 121, 249))
+              C(34, 211, 238), C(244, 114, 182), C(245, 240, 255), C(182, 156, 220), C(142, 118, 178), C(232, 121, 249)),
+            T("paper", "Paper", "Light mode", "classic", true,
+              C(252, 252, 253), C(236, 238, 243), C(120, 128, 148), C(79, 70, 229), C(219, 39, 119),
+              C(5, 150, 105), C(219, 39, 119), C(17, 24, 39), C(75, 85, 99), C(107, 114, 128), C(129, 140, 248)),
+            AccentTheme(),
+            // Not shown in the grid: used automatically when Windows high contrast is on.
+            T("contrast", "High contrast", "Windows setting", "hidden", false,
+              C(0, 0, 0), C(0, 0, 0), C(255, 255, 255), C(255, 255, 0), C(0, 255, 255),
+              C(0, 255, 0), C(255, 255, 0), C(255, 255, 255), C(255, 255, 255), C(255, 255, 255), C(0, 0, 0))
         };
+
+        /// <summary>The number of themes shown in Settings (everything except the hidden high-contrast theme).</summary>
+        public static int Selectable { get { return All.Length - 1; } }
+
+        /// <summary>Dark theme tinted with the Windows accent colour (Settings > Personalisation > Colours).</summary>
+        static IslandTheme AccentTheme()
+        {
+            Color a = WindowsAccent();
+            Color lighter = Lighten(a, 0.35f);
+            return T("accent", "Accent", "Windows colour", "classic", false,
+                Darken(a, 0.82f), Darken(a, 0.93f), lighter, lighter, Lighten(a, 0.6f),
+                lighter, Lighten(a, 0.6f), C(246, 247, 250), C(176, 182, 198), C(130, 138, 156), a);
+        }
+
+        static Color Lighten(Color c, float t) { return Color.FromArgb(c.R + (int)((255 - c.R) * t), c.G + (int)((255 - c.G) * t), c.B + (int)((255 - c.B) * t)); }
+        static Color Darken(Color c, float t) { return Color.FromArgb((int)(c.R * (1 - t)), (int)(c.G * (1 - t)), (int)(c.B * (1 - t))); }
+
+        /// <summary>Reads the Windows accent colour (stored as 0xAABBGGRR). Falls back to Windows blue.</summary>
+        public static Color WindowsAccent()
+        {
+            try
+            {
+                object v = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\DWM", "AccentColor", null);
+                if (v is int) return AccentFromAbgr(unchecked((uint)(int)v));
+            }
+            catch { }
+            return C(0, 120, 212);
+        }
+
+        public static Color AccentFromAbgr(uint abgr)
+        {
+            return Color.FromArgb((int)(abgr & 0xFF), (int)((abgr >> 8) & 0xFF), (int)((abgr >> 16) & 0xFF));
+        }
 
         public static IslandTheme FindById(string id)
         {
@@ -82,6 +123,7 @@ namespace WinIsland
         /// <summary>Resolves "auto" to the time-of-day theme for the given hour.</summary>
         public static IslandTheme Resolve(string id, DateTime now)
         {
+            if (HighContrast) return FindById("contrast");
             if (string.IsNullOrEmpty(id) || id.Equals("auto", StringComparison.OrdinalIgnoreCase))
             {
                 int hr = now.Hour;
@@ -95,6 +137,17 @@ namespace WinIsland
         }
 
         public static IslandTheme Resolve(string id) { return Resolve(id, DateTime.Now); }
+
+        /// <summary>True when Windows high contrast is on (tests can override).</summary>
+        public static bool HighContrast
+        {
+            get
+            {
+                if (forceHighContrast.HasValue) return forceHighContrast.Value;
+                try { return System.Windows.Forms.SystemInformation.HighContrast; } catch { return false; }
+            }
+        }
+        internal static bool? forceHighContrast = null;
 
         public static string Greeting(IslandTheme resolved)
         {

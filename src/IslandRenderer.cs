@@ -91,7 +91,20 @@ namespace WinIsland
 
             // Leading badge: album art > focus ring > playing note > theme motif
             float lx = 22f;
-            if (media && s.Media.Art != null) DrawArt(g, s.Media.Art, lx - 12f, cy - 12f, 24f, 12f, a);
+            bool meetingNow = s.MeetingOnPill && s.Meeting != null && !s.FocusActive && !s.CallActive;
+            if (s.CallActive && !s.FocusActive)
+            {
+                Color mc = s.MicMuted ? AlertRed : MicOrange;
+                Gfx.FillCircle(g, Gfx.WithAlpha(mc, a * 0.22f), lx, cy, 12f);
+                Gfx.GlyphMic(g, Gfx.WithAlpha(mc, a), lx, cy, 13f);
+                if (s.MicMuted) Gfx.Slash(g, Gfx.WithAlpha(mc, a), lx, cy, 13f);
+            }
+            else if (meetingNow)
+            {
+                Gfx.FillCircle(g, Gfx.WithAlpha(t.Accent1, a * 0.22f), lx, cy, 12f);
+                Gfx.GlyphCalendar(g, Gfx.WithAlpha(t.Accent1, a), lx, cy, 13f);
+            }
+            else if (media && s.Media.Art != null) DrawArt(g, s.Media.Art, lx - 12f, cy - 12f, 24f, 12f, a);
             else if (s.FocusActive)
             {
                 Gfx.Ring(g, Gfx.WithAlpha(t.TextSecondary, a * 0.3f), Gfx.WithAlpha(t.Accent1, a), lx, cy, 8.5f, 2.6f, 1f - s.FocusProgress);
@@ -116,11 +129,14 @@ namespace WinIsland
                 right -= 5f;
             }
 
-            Font fVal = UiFont.Get(11.5f, true), fArr = UiFont.Get(11f, true);
-            right -= Gfx.TextRight(g, FmtCompact(s.UpBps), fVal, Gfx.WithAlpha(t.TextPrimary, a * 0.92f), right, cy) + 2f;
-            right -= Gfx.TextRight(g, "\u2191", fArr, Gfx.WithAlpha(t.UpColor, a), right, cy) + 8f;
-            right -= Gfx.TextRight(g, FmtCompact(s.DownBps), fVal, Gfx.WithAlpha(t.TextPrimary, a * 0.92f), right, cy) + 2f;
-            right -= Gfx.TextRight(g, "\u2193", fArr, Gfx.WithAlpha(t.DownColor, a), right, cy);
+            if (!(s.CallActive && !s.FocusActive) && !meetingNow)   // calls and meetings need the room more than network speed
+            {
+                Font fVal = UiFont.Get(11.5f, true), fArr = UiFont.Get(11f, true);
+                right -= Gfx.TextRight(g, FmtCompact(s.UpBps), fVal, Gfx.WithAlpha(t.TextPrimary, a * 0.92f), right, cy) + 2f;
+                right -= Gfx.TextRight(g, "\u2191", fArr, Gfx.WithAlpha(t.UpColor, a), right, cy) + 8f;
+                right -= Gfx.TextRight(g, FmtCompact(s.DownBps), fVal, Gfx.WithAlpha(t.TextPrimary, a * 0.92f), right, cy) + 2f;
+                right -= Gfx.TextRight(g, "\u2193", fArr, Gfx.WithAlpha(t.DownColor, a), right, cy);
+            }
 
             if (s.IsPlaying)
             {
@@ -135,6 +151,23 @@ namespace WinIsland
                 Font f = UiFont.Get(12f, true);
                 float fx = x + Gfx.Text(g, "Focus", f, Gfx.WithAlpha(t.Accent1, a), x, cy) + 6f;
                 Gfx.TextFit(g, FmtTime(s.FocusLeft), UiFont.Get(12f, false), Gfx.WithAlpha(t.TextPrimary, a), fx, cy, right - 10f - fx);
+            }
+            else if (s.CallActive)
+            {
+                Font f = UiFont.Get(12f, true);
+                string lead = s.MicMuted ? "Muted" : "On call";
+                float fx = x + Gfx.Text(g, lead, f, Gfx.WithAlpha(s.MicMuted ? AlertRed : MicOrange, a), x, cy) + 6f;
+                string rest = FmtTime(s.CallElapsed) + (s.CallApp.Length > 0 ? "  •  " + s.CallApp : "");
+                Gfx.TextFit(g, rest, UiFont.Get(12f, false), Gfx.WithAlpha(t.TextPrimary, a), fx, cy, right - 10f - fx);
+            }
+            else if (meetingNow)
+            {
+                Font f = UiFont.Get(12f, true);
+                string when = s.MeetingWhen;
+                float ww = Gfx.Measure(g, when, f).Width;
+                float avail = right - 10f - x;
+                Gfx.TextFit(g, s.Meeting.Subject, UiFont.Get(12f, false), Gfx.WithAlpha(t.TextPrimary, a), x, cy, Math.Max(20f, avail - ww - 8f));
+                Gfx.TextRight(g, when, f, Gfx.WithAlpha(t.Accent1, a), right - 10f, cy);
             }
             else if (media) Gfx.TextFit(g, s.Media.Title, UiFont.Get(12f, false), Gfx.WithAlpha(t.TextSecondary, a), x, cy, midW);
             else Gfx.TextFit(g, s.Now.ToString("ddd d MMM", CultureInfo.CurrentCulture), UiFont.Get(12f, false), Gfx.WithAlpha(t.TextFooter, a), x, cy, midW);
@@ -154,6 +187,8 @@ namespace WinIsland
                 case ToastKind.BatteryLow: return AlertRed;
                 case ToastKind.Unplugged: return MicOrange;
                 case ToastKind.Music: return s.Theme.Accent2;
+                case ToastKind.MicMuted: return AlertRed;
+                case ToastKind.MicLive: return CamGreen;
                 default: return s.Theme.Accent1;
             }
         }
@@ -182,6 +217,10 @@ namespace WinIsland
                     case ToastKind.Music: Gfx.GlyphNote(g, gc, ix, cy, 15f); break;
                     case ToastKind.Focus: Gfx.GlyphTimer(g, gc, ix, cy, 17f); break;
                     case ToastKind.Theme: Gfx.DrawThemeMotif(g, t, ix, cy, 8.5f, Gfx.A(a, 255)); break;
+                    case ToastKind.Meeting: Gfx.GlyphCalendar(g, gc, ix, cy, 17f); break;
+                    case ToastKind.MicMuted: Gfx.GlyphMic(g, gc, ix, cy, 16f); Gfx.Slash(g, gc, ix, cy, 16f); break;
+                    case ToastKind.MicLive: Gfx.GlyphMic(g, gc, ix, cy, 16f); break;
+                    case ToastKind.Clipboard: Gfx.GlyphClipboard(g, gc, ix, cy, 16f); break;
                     default: Gfx.GlyphSparkle(g, gc, ix, cy, 15f); break;
                 }
             }
@@ -212,6 +251,10 @@ namespace WinIsland
                 case Btn.Eye: cx = 38f; rad = 16f; break;
                 case Btn.Focus: cx = 76f; rad = 16f; break;
                 case Btn.Gear: cx = s.W - 38f; rad = 16f; break;
+                case Btn.Mic: cx = s.W - 76f; rad = 16f; break;
+                case Btn.Join:
+                    if (!ShowJoin(s)) return RectangleF.Empty;
+                    return new RectangleF(s.W - 22f - 64f, 90f - 12f, 64f, 24f);
                 default: return RectangleF.Empty;
             }
             return new RectangleF(cx - rad, cy - rad, rad * 2f, rad * 2f);
@@ -223,11 +266,22 @@ namespace WinIsland
             for (int i = 0; i < Btn.Count; i++)
             {
                 RectangleF rc = BtnRect(s, i);
+                if (rc.IsEmpty) continue;
                 rc.Inflate(3f, 3f);
                 if (rc.Contains(p)) return i;
             }
             return Btn.None;
         }
+
+        /// <summary>The expanded card shows the meeting row (instead of the music progress / waveform).</summary>
+        public static bool ShowMeetingRow(IslandState s)
+        {
+            if (s.Meeting == null) return false;
+            bool timeline = s.ShowTitle && s.Media.HasTimeline && s.Media.Duration > TimeSpan.Zero;
+            return !timeline || s.MeetingOnPill;
+        }
+
+        static bool ShowJoin(IslandState s) { return ShowMeetingRow(s) && s.Meeting.JoinUrl.Length > 0; }
 
         static void DrawExpanded(Graphics g, IslandState s, float a)
         {
@@ -258,8 +312,8 @@ namespace WinIsland
 
             // --- title + subtitle
             string title, sub;
-            if (!s.ShowTitle) { title = "Title hidden"; sub = "Privacy mode \u2022 Ctrl+Alt+T to show"; }
-            else if (!s.Media.HasMedia) { title = "Nothing playing"; sub = s.ModeLabel; }
+            if (!s.ShowTitle) { title = "Title hidden"; sub = "Privacy mode \u2022 click the eye to show"; }
+            else if (!s.Media.HasMedia) { title = "Nothing playing"; sub = "Play music or a video in any app"; }
             else
             {
                 title = s.Media.Title;
@@ -273,7 +327,8 @@ namespace WinIsland
 
             // --- progress (system media timeline) or live audio waveform
             float py = 90f;
-            if (s.ShowTitle && s.Media.HasTimeline && s.Media.Duration > TimeSpan.Zero)
+            if (ShowMeetingRow(s)) DrawMeetingRow(g, s, py, a, ctrlBg, ctrlHover);
+            else if (s.ShowTitle && s.Media.HasTimeline && s.Media.Duration > TimeSpan.Zero)
             {
                 TimeSpan pos = s.Media.LivePosition(DateTime.UtcNow);
                 float frac = (float)(pos.TotalSeconds / s.Media.Duration.TotalSeconds);
@@ -305,7 +360,15 @@ namespace WinIsland
                     if (s.IsPlaying) Gfx.GlyphPause(g, gc, cx, cyb, 16f); else Gfx.GlyphPlay(g, gc, cx + 1.5f, cyb, 17f);
                     continue;
                 }
-                bool alwaysBg = i == Btn.Eye || i == Btn.Focus || i == Btn.Gear;
+                if (i == Btn.Join) continue;   // drawn with the meeting row
+                bool alwaysBg = i == Btn.Eye || i == Btn.Focus || i == Btn.Gear || i == Btn.Mic;
+                if (i == Btn.Mic && s.MicKnown && s.MicMuted)
+                {
+                    Gfx.FillCircle(g, Color.FromArgb(Gfx.A(a, hover ? 90 : 60), AlertRed), cx, cyb, br.Width / 2f);
+                    Gfx.GlyphMic(g, Gfx.WithAlpha(AlertRed, a), cx, cyb, 15f);
+                    Gfx.Slash(g, Gfx.WithAlpha(AlertRed, a), cx, cyb, 15f);
+                    continue;
+                }
                 if (hover || alwaysBg) Gfx.FillCircle(g, hover ? ctrlHover : ctrlBg, cx, cyb, br.Width / 2f);
                 switch (i)
                 {
@@ -313,6 +376,7 @@ namespace WinIsland
                     case Btn.Next: Gfx.GlyphSkip(g, tp, cx, cyb, 15f, true); break;
                     case Btn.Eye: Gfx.GlyphEye(g, s.ShowTitle ? Gfx.WithAlpha(t.Accent1, a) : ts, cx, cyb, 15f, s.ShowTitle); break;
                     case Btn.Gear: Gfx.GlyphGear(g, hover ? Gfx.WithAlpha(t.Accent1, a) : ts, cx, cyb, 15f); break;
+                    case Btn.Mic: Gfx.GlyphMic(g, !s.MicKnown ? Gfx.WithAlpha(t.TextSecondary, a * 0.45f) : hover ? Gfx.WithAlpha(t.Accent1, a) : ts, cx, cyb, 15f); break;
                     case Btn.Focus:
                         if (s.FocusActive)
                         {
@@ -326,6 +390,41 @@ namespace WinIsland
 
             // --- stat tiles
             DrawTiles(g, s, 20f, 160f, w - 40f, 34f, a, ctrlBg);
+        }
+
+        /// <summary>Calendar glyph, "Subject  10:30 – 11:00", countdown, and a Join button for Teams/Zoom/Meet/Webex.</summary>
+        static void DrawMeetingRow(Graphics g, IslandState s, float cy, float a, Color bg, Color hoverBg)
+        {
+            IslandTheme t = s.Theme;
+            Meeting m = s.Meeting;
+            float x = 22f, right = s.W - 22f;
+            Gfx.GlyphCalendar(g, Gfx.WithAlpha(t.Accent1, a), x + 7f, cy, 14f);
+            x += 20f;
+            if (ShowJoin(s))
+            {
+                RectangleF jr = BtnRect(s, Btn.Join);
+                bool hov = s.HoverBtn == Btn.Join;
+                using (GraphicsPath jp = Gfx.RoundRect(jr.X, jr.Y, jr.Width, jr.Height, jr.Height / 2f))
+                using (LinearGradientBrush jb = new LinearGradientBrush(jr, Gfx.WithAlpha(t.Accent1, a), Gfx.WithAlpha(t.Accent2, a), 0f))
+                    g.FillPath(jb, jp);
+                if (hov) Gfx.FillRound(g, Color.FromArgb(Gfx.A(a, 40), 255, 255, 255), jr.X, jr.Y, jr.Width, jr.Height, jr.Height / 2f);
+                Font jf = UiFont.Get(12f, true);
+                string label = "Join";
+                float lw = Gfx.Measure(g, label, jf).Width;
+                Gfx.Text(g, label, jf, Gfx.WithAlpha(t.IsLight ? Color.White : Color.FromArgb(12, 14, 20), a), jr.X + (jr.Width - lw) / 2f, cy);
+                right = jr.X - 10f;
+            }
+            Font fw = UiFont.Get(12f, true);
+            float whenW = Gfx.TextRight(g, s.MeetingWhen, fw, Gfx.WithAlpha(t.Accent1, a), right, cy);
+            right -= whenW + 10f;
+            string range = MeetingLogic.TimeRange(m);
+            Font fr = UiFont.Get(11.5f, false);
+            float rangeW = Gfx.Measure(g, range, fr).Width;
+            float subjMax = right - x - rangeW - 8f;
+            if (subjMax < 40f) { subjMax = right - x; range = ""; }
+            float used = Math.Min(subjMax, Gfx.Measure(g, m.Subject, UiFont.Get(12.5f, true)).Width);
+            Gfx.TextFit(g, m.Subject, UiFont.Get(12.5f, true), Gfx.WithAlpha(t.TextPrimary, a), x, cy, subjMax);
+            if (range.Length > 0) Gfx.Text(g, range, fr, Gfx.WithAlpha(t.TextFooter, a), x + used + 8f, cy);
         }
 
         static float DrawPrivacyChips(Graphics g, IslandState s, float right, float cy, float a)
@@ -354,7 +453,7 @@ namespace WinIsland
             int n = s.Battery >= 0 ? 5 : 4;
             float gap = 8f, tw = (w - gap * (n - 1)) / n;
             Font fl = UiFont.Get(9.5f, true), fv = UiFont.Get(13f, true);
-            string[] labels = { "DOWN", "UP", "CPU", "RAM", "BATTERY" };
+            string[] labels = { "DOWN", "UP", "PC CPU", "PC RAM", "BATTERY" };
             for (int i = 0; i < n; i++)
             {
                 float tx = x + i * (tw + gap);
@@ -363,8 +462,8 @@ namespace WinIsland
                 string val; Color vc;
                 switch (i)
                 {
-                    case 0: val = FmtFull(s.DownBps); vc = t.DownColor; break;
-                    case 1: val = FmtFull(s.UpBps); vc = t.UpColor; break;
+                    case 0: val = FmtTile(s.DownBps); vc = s.DownBps < 1024 ? t.TextFooter : t.DownColor; break;
+                    case 1: val = FmtTile(s.UpBps); vc = s.UpBps < 1024 ? t.TextFooter : t.UpColor; break;
                     case 2: val = string.Format(CultureInfo.CurrentCulture, "{0:0}%", s.Cpu); vc = LoadColor(t, s.Cpu); break;
                     case 3: val = s.Ram + "%"; vc = LoadColor(t, s.Ram); break;
                     default:
@@ -461,7 +560,7 @@ namespace WinIsland
             for (int i = 0; i < bars; i++)
             {
                 float v = 0f;
-                if (n > 0)
+                if (n > 0 && s.IsPlaying)
                 {
                     int idx = (s.LevelHistoryPos - bars + i) % n;
                     if (idx < 0) idx += n;
@@ -494,6 +593,23 @@ namespace WinIsland
             if (bps >= 1048576.0) return (bps / 1048576.0).ToString(bps >= 1048576.0 * 100 ? "0" : "0.0", CultureInfo.CurrentCulture) + " MB/s";
             if (bps >= 1024.0) return (bps / 1024.0).ToString("0", CultureInfo.CurrentCulture) + " KB/s";
             return ((int)bps).ToString(CultureInfo.CurrentCulture) + " B/s";
+        }
+
+        /// <summary>Like FmtFull, but "Idle" below 1 KB/s (background chatter is not worth showing).</summary>
+        public static string FmtTile(double bps) { return bps < 1024.0 ? "Idle" : FmtFull(bps); }
+
+        /// <summary>One sentence for screen readers describing what the island shows.</summary>
+        public static string Describe(IslandState s)
+        {
+            System.Text.StringBuilder b = new System.Text.StringBuilder();
+            b.Append(AppInfo.Name).Append(". ").Append(ShortTime(s.Now)).Append(". ");
+            if (s.Toast != null) b.Append(s.Toast.Title).Append(". ").Append(s.Toast.Subtitle).Append(". ");
+            if (s.CallActive) b.Append(s.MicMuted ? "On a call, microphone muted. " : "On a call. ");
+            if (s.Meeting != null) b.Append("Meeting ").Append(s.Meeting.Subject).Append(" ").Append(s.MeetingWhen).Append(". ");
+            if (s.Media.HasMedia && s.ShowTitle) b.Append(s.IsPlaying ? "Playing " : "Paused ").Append(s.Media.Title).Append(". ");
+            if (s.FocusActive) b.Append("Focus timer, ").Append(FmtTime(s.FocusLeft)).Append(" left. ");
+            if (s.Battery >= 0) b.Append("Battery ").Append(s.Battery).Append(s.Charging ? " percent, charging." : " percent.");
+            return b.ToString().Trim();
         }
 
         public static string FmtTime(TimeSpan ts)

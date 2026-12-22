@@ -13,6 +13,8 @@ namespace WinIsland
         long frames, frameTicks, windowFrames; DateTime windowStart = DateTime.UtcNow; double fps;
         int ticks;
 
+        public long Frames { get { return frames; } }
+
         public PerfStats() { lastCpu = self.TotalProcessorTime; lastWall = DateTime.UtcNow; }
 
         /// <summary>One screen update, with its draw time in Stopwatch ticks.</summary>
