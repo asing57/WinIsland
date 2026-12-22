@@ -7,11 +7,11 @@
 <p align="center">
   <b>A live-activity island for Windows 10 &amp; 11.</b><br>
   Your next meeting with one-click Join, mic mute, now playing, camera &amp; mic privacy alerts, battery and focus timer in one small pill at the top of your screen.<br>
-  100% offline · no admin rights · about 250 KB
+  100% offline · no admin rights · about 260 KB
 </p>
 
 <p align="center">
-  <a href="https://github.com/asing57/winisland/actions/workflows/windows.yml"><img src="https://github.com/asing57/winisland/actions/workflows/windows.yml/badge.svg" alt="Windows build and test"></a>
+  <a href="https://github.com/asing57/WinIsland/actions/workflows/windows.yml"><img src="https://github.com/asing57/WinIsland/actions/workflows/windows.yml/badge.svg" alt="Windows build and test"></a>
 </p>
 
 <p align="center">
@@ -109,7 +109,7 @@ Auto follows your clock (Morning, Day, Afternoon, Evening, Night). There are als
 
 Optional: tick **Settings → Start with Windows**.
 
-A ready-built `WinIsland.exe` from every change is also attached to the [Windows build & test runs](https://github.com/asing57/winisland/actions/workflows/windows.yml) (open a run, then *Artifacts*). Windows SmartScreen may warn because the file isn't code-signed yet: choose **More info → Run anyway**.
+A ready-built `WinIsland.exe` from every change is also attached to the [Windows build & test runs](https://github.com/asing57/WinIsland/actions/workflows/windows.yml) (open a run, then *Artifacts*). Windows SmartScreen may warn because the file isn't code-signed yet: choose **More info → Run anyway**.
 
 ### Check it on your PC
 
@@ -166,13 +166,13 @@ WinIsland is built to stay in the background:
 - **Event driven.** Camera and microphone changes come from Windows notifications, not constant scanning. The network adapter list is cached and refreshed only when adapters change. Media polling slows down when nothing plays.
 - **Small and offline.** One small .exe with no services, drivers, network connections or telemetry. Error logging is capped at one entry per problem every 10 minutes.
 
-Measured by the self-test on a Windows Server 2022 cloud machine (4 CPUs), idle with nothing playing:
+Measured by the built-in self-test on Windows (GitHub's Windows Server 2025 machine, 4 CPUs), idle with nothing playing:
 
 | | Result |
 |---|---|
 | CPU | 0.0% (peak 0.7%) |
-| Memory | 31 MB |
-| Screen updates | 1 per second |
+| Memory | 31–32 MB |
+| Screen updates | 1–2 per second |
 
 Animation frames, measured off-Windows with the same drawing code at 150% scaling: 0.03 ms (collapsed) and about 0.1 ms (expanded), down from 2.2 ms and 4.5–6.8 ms before the cache.
 

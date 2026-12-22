@@ -11,7 +11,7 @@
 | Network | None. No telemetry, no update check, no listening ports. |
 | Rights | Standard user. No services, drivers, hooks or elevation. |
 
-Build `WinIsland.exe` once with `build.bat` (or take it from a [GitHub Actions run](https://github.com/asing57/winisland/actions/workflows/windows.yml)) and ship it with `install.bat`, `uninstall.bat` and `LICENSE`.
+Build `WinIsland.exe` once with `build.bat` (or take it from a [GitHub Actions run](https://github.com/asing57/WinIsland/actions/workflows/windows.yml)) and ship it with `install.bat`, `uninstall.bat` and `LICENSE`.
 
 > The executable is not code-signed yet. If your policies require signed binaries, sign `WinIsland.exe` with your organization's certificate (`signtool sign /fd SHA256 ...`) before distributing it.
 

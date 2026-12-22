@@ -22,7 +22,7 @@ Hybrid workers live in meetings, and Windows doesn't help them get through the d
 - **Solves a daily, measurable pain:** late joins, "you're on mute", camera surprises. Each saves minutes and embarrassment, every day.
 - **Trust:** 100% offline, no telemetry, read-only access to Outlook and Windows, auditable source. Easy for an IT or security review.
 - **IT-ready:** silent per-user install and uninstall, settings enforced by Group Policy/Intune, no admin rights. See [ADMIN.md](ADMIN.md).
-- **Tiny footprint:** about 250 KB, no runtime to install. Self-test on Windows: **0.0% CPU idle (peak 0.7%), 31 MB memory**.
+- **Tiny footprint:** about 260 KB, no runtime to install. Self-test on Windows: **0.0% CPU idle (peak 0.7%), about 32 MB memory**.
 - **Quality you can show:** every change is built and tested automatically on Windows (129 unit tests plus an end-to-end window test).
 
 ## Demo script (90 seconds)

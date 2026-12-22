@@ -33,8 +33,8 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           # Annotations make the results readable from the checks page.
-          grep -h '^FAIL' test-results/selftest-report.txt 2>/dev/null | while read -r l; do echo "::error title=Self-test::$l"; done
-          grep -h '^FAIL' test-results/unit-tests.txt 2>/dev/null | while read -r l; do echo "::error title=Unit test::$l"; done
+          (grep -h '^FAIL' test-results/selftest-report.txt 2>/dev/null || true) | while read -r l; do echo "::error title=Self-test::$l"; done
+          (grep -h '^FAIL' test-results/unit-tests.txt 2>/dev/null || true) | while read -r l; do echo "::error title=Unit test::$l"; done
           echo "::notice title=Unit tests::$(tail -n 1 test-results/unit-tests.txt 2>/dev/null)"
           echo "::notice title=Self-test::$(tail -n 1 test-results/selftest-report.txt 2>/dev/null)"
 
