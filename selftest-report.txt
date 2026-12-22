@@ -1,0 +1,32 @@
+﻿WinIsland 2.1.0 self-test, 2026-12-22 16:21:45
+Windows Server 2025 Datacenter 24H2 (build 26100), 64-bit, .NET 4.0.30319.42000, 4 CPUs, scale 1.00
+
+PASS  Settings load — theme auto, shortcuts Ctrl+Alt
+PASS  Policy read — no policy (normal)
+PASS  Themes — 16 themes, Windows accent #0078D4
+PASS  System stats — CPU 5%, RAM 15%, battery none, down 0 B/s, up 0 B/s
+PASS  Full-screen detection — no full-screen app
+PASS  Speaker level meter — no speaker device (island uses a gentle default)
+PASS  Microphone (read only) — no microphone
+PASS  Windows media session — available, nothing playing
+PASS  Window-title fallback — nothing found
+PASS  Camera/mic usage — camera off mic off
+PASS  Camera/mic change notifications — unavailable (falls back to polling)
+PASS  Outlook calendar (read only) — Outlook is not running (classic Outlook needed)
+PASS  Clipboard kind check — empty or sensitive
+PASS  Drawing (real GDI+) — 144 frames across every theme at 100/150/200% scaling
+INFO  Full redraw, expanded @150% — 9.51 ms (only when something visible changes)
+PASS  Island visible — at {X=296,Y=-8,Width=433,Height=89}
+PASS  Window style — layered, topmost, never steals focus
+PASS  Placement — top centre of the primary display, 10 px below the top edge
+PASS  Expand — card opened
+PASS  Collapse
+PASS  Meeting reminder — alert shown 3 min before
+PASS  Join button — shown for the Teams meeting
+PASS  Settings window — opened
+PASS  Hide — Ctrl+Alt+I equivalent hides the island
+PASS  Show again
+PASS  Idle cost — 1.0 screen updates/s while idle; Performance — CPU 0.1% (peak 0.1%) · memory 31 MB · 1.0 screen updates/s · 3.02 ms per update
+PASS  No errors logged
+
+RESULT: 26 passed, 0 failed

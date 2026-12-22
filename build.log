@@ -1,0 +1,5 @@
+ERROR: Input redirection is not supported, exiting the process immediately.
+Building WinIsland.exe ...
+
+[OK] WinIsland.exe built successfully.
+     Double-click start.bat to launch it, or install.bat to install it.
