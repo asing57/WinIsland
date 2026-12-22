@@ -170,7 +170,7 @@ Measured by the built-in self-test on Windows (GitHub's Windows Server 2025 mach
 
 | | Result |
 |---|---|
-| CPU | 0.0% (peak 0.7%) |
+| CPU | 0.0% idle (peak 0.7–1.3% while the test drives the window) |
 | Memory | 31–32 MB |
 | Screen updates | 1–2 per second |
 
